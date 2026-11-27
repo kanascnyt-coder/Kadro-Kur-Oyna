@@ -26,6 +26,7 @@ export function Navbar({
   const navItems: { id: AppView; label: string }[] = [
     { id: 'welcome', label: 'Karşılama' },
     { id: 'discover', label: 'Odalar' },
+    { id: 'booking', label: 'Randevu' },
     { id: 'tournaments', label: 'Turnuva' },
     { id: 'studio', label: 'Kart Stüdyosu' },
     { id: 'chat', label: 'Sohbet' },
