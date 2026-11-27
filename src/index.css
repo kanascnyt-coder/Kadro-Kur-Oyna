@@ -1,0 +1,161 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  color-scheme: dark;
+  --kk-bg: #090D16;
+  --kk-navy: #101827;
+  --kk-emerald: #10B981;
+  --kk-emerald-bright: #34D399;
+  --kk-text: #FFFFFF;
+  --kk-muted: #94A3B8;
+  --kk-glass: rgba(5, 13, 22, 0.55);
+  --kk-glass-panel: rgba(16, 24, 39, 0.82);
+  --kk-border: rgba(255, 255, 255, 0.15);
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  overflow-x: hidden;
+  background-color: var(--kk-bg);
+  color: var(--kk-text);
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+}
+
+.font-display {
+  font-family: 'Barlow Condensed', 'Plus Jakarta Sans', sans-serif;
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Glassmorphism surfaces */
+.glass-welcome {
+  background: var(--kk-glass);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid var(--kk-border);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.glass-panel {
+  background: var(--kk-glass-panel);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--kk-border);
+}
+
+/* Welcome Center 7 vertical menu buttons */
+.welcome-menu-btn {
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
+}
+.welcome-menu-btn:hover,
+.welcome-menu-btn:focus-visible {
+  transform: translateX(8px);
+  border-color: var(--kk-emerald-bright);
+  background-color: rgba(16, 185, 129, 0.16);
+  box-shadow: 0 0 24px rgba(16, 185, 129, 0.25);
+  outline: none;
+}
+
+/* Announcement Ticker */
+.ticker-track {
+  display: flex;
+  width: max-content;
+  white-space: nowrap;
+  animation: kkTicker 36s linear infinite;
+}
+.ticker-wrap:hover .ticker-track {
+  animation-play-state: paused;
+}
+@keyframes kkTicker {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+
+/* 3D / 2.5D Halı Saha */
+.pitch-perspective {
+  perspective: 1250px;
+  width: 100%;
+}
+.pitch-3d {
+  position: relative;
+  width: 100%;
+  border-radius: 22px;
+  border: 3px solid rgba(167, 243, 208, 0.85);
+  padding: 18px 12px;
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.045) 0, rgba(255, 255, 255, 0.045) 8.33%, transparent 8.33%, transparent 16.66%),
+    linear-gradient(180deg, #15803d 0%, #0f6b32 25%, #0c5829 50%, #0f6b32 75%, #15803d 100%);
+  box-shadow: 0 26px 56px rgba(0, 0, 0, 0.55), inset 0 0 0 2px rgba(255, 255, 255, 0.16);
+  transform: rotateX(4deg);
+  transform-origin: center top;
+}
+.pitch-3d::before {
+  content: "";
+  position: absolute;
+  inset: 12px;
+  border: 2px solid rgba(255, 255, 255, 0.72);
+  border-radius: 14px;
+  pointer-events: none;
+}
+@media (max-width: 768px) {
+  .pitch-3d {
+    transform: none;
+    padding: 12px 6px;
+  }
+}
+
+/* FC 27 Ultimate Team Cards */
+.fc-card-gold {
+  background: linear-gradient(160deg, #fff6c7 0%, #e4b94d 28%, #8f631d 68%, #f1d47a 100%);
+  border: 1.5px solid #fde68a;
+  color: #241405;
+}
+.fc-card-silver {
+  background: linear-gradient(160deg, #f8fafc 0%, #cbd5e1 30%, #64748b 72%, #e2e8f0 100%);
+  border: 1.5px solid #f1f5f9;
+  color: #0f172a;
+}
+.fc-card-bronze {
+  background: linear-gradient(160deg, #fce1c0 0%, #c88d55 30%, #6f4222 72%, #dfa66f 100%);
+  border: 1.5px solid #f3c18f;
+  color: #261206;
+}
+.fc-card-special {
+  background: linear-gradient(160deg, #1d4ed8 0%, #6d28d9 45%, #db2777 100%);
+  border: 1.5px solid #f5d0fe;
+  color: #ffffff;
+}
+.fc-card-elite {
+  background: linear-gradient(160deg, #27272a 0%, #09090b 48%, #b45309 80%, #fde68a 100%);
+  border: 1.5px solid #fbbf24;
+  color: #fef08a;
+}
+.fc-card-empty {
+  background: linear-gradient(160deg, rgba(16, 24, 39, 0.86), rgba(6, 42, 29, 0.84));
+  border: 1.5px dashed rgba(52, 211, 153, 0.65);
+  color: #a7f3d0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ticker-track {
+    animation: none;
+  }
+  .welcome-menu-btn:hover {
+    transform: none;
+  }
+}
+
+::-webkit-scrollbar { width: 7px; height: 7px; }
+::-webkit-scrollbar-track { background: #090D16; }
+::-webkit-scrollbar-thumb { background: #334155; border-radius: 999px; }
+::-webkit-scrollbar-thumb:hover { background: #10B981; }

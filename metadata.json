@@ -1,0 +1,6 @@
+{
+  "name": "KadroKur",
+  "description": "EA Sports FC 27 esintili halı saha organizasyon, 3D taktik tahtası, canlı sohbet ve turnuva platformu.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

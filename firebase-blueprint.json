@@ -1,0 +1,259 @@
+{
+  "entities": {
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Private user account record containing email and verified role.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "photoData": { "type": "string", "maxLength": 150000 },
+        "role": { "type": "string", "enum": ["user", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "email", "role", "createdAt"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Publicly visible player profile and saved FC 27 card preset without PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "photoData": { "type": "string", "maxLength": 150000 },
+        "savedCard": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Trusted server-managed admin marker document.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "createdAt"]
+    },
+    "MatchRoom": {
+      "title": "MatchRoom",
+      "description": "Interactive 7v7 astroturf match room with tactical roster and optional PIN hash.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "region": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "district": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "pitchName": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "matchDate": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "startTime": { "type": "string", "minLength": 4, "maxLength": 10 },
+        "endTime": { "type": "string", "minLength": 4, "maxLength": 10 },
+        "matchAt": { "type": "number" },
+        "matchEndAt": { "type": "number" },
+        "capacity": { "type": "number" },
+        "formation": { "type": "string", "minLength": 3, "maxLength": 12 },
+        "pitchPrice": { "type": "number" },
+        "homeTeam": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "awayTeam": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "ibanOwner": { "type": "string", "maxLength": 60 },
+        "iban": { "type": "string", "maxLength": 45 },
+        "description": { "type": "string", "maxLength": 300 },
+        "hasPin": { "type": "boolean" },
+        "roomPinSalt": { "type": "string", "maxLength": 64 },
+        "roomPinHash": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "occupiedCount": { "type": "number" },
+        "roster": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "pitchName", "matchDate", "startTime", "endTime", "capacity", "formation", "ownerUid", "ownerName", "roster", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Real-time chat message in a room or general lobby.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sender": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "photoData": { "type": "string", "maxLength": 150000 },
+        "roomId": { "type": "string", "maxLength": 64 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "sender", "text", "createdAt"]
+    },
+    "Tournament": {
+      "title": "Tournament",
+      "description": "Football tournament with teams, matches, and standings.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "location": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["active", "completed"] },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "teams": { "type": "object" },
+        "matches": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "status", "ownerUid", "ownerName", "teams", "matches", "createdAt", "updatedAt"]
+    },
+    "MatchHistoryItem": {
+      "title": "MatchHistoryItem",
+      "description": "Completed match score archive entry.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "homeTeam": { "type": "string", "minLength": 1, "maxLength": 45 },
+        "awayTeam": { "type": "string", "minLength": 1, "maxLength": 45 },
+        "homeScore": { "type": "number" },
+        "awayScore": { "type": "number" },
+        "pitchName": { "type": "string", "maxLength": 80 },
+        "tournamentId": { "type": "string", "maxLength": 128 },
+        "recordedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "playedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "homeTeam", "awayTeam", "homeScore", "awayScore", "recordedByUid", "createdAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "User notification entry.",
+      "type": "object",
+      "properties": {
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientUid", "title", "message", "read", "createdAt"]
+    },
+    "ContactMessage": {
+      "title": "ContactMessage",
+      "description": "Rate-limited user support / contact submission.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "email": { "type": "string", "minLength": 4, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 10, "maxLength": 1500 },
+        "status": { "type": "string", "enum": ["new", "reviewed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "email", "message", "status", "createdAt"]
+    },
+    "ContactRateLimit": {
+      "title": "ContactRateLimit",
+      "description": "Server-time cooldown record preventing contact spam.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "lastSentAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "lastSentAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Site-wide announcement ticker controlled by admins.",
+      "type": "object",
+      "properties": {
+        "text": { "type": "string", "maxLength": 240 },
+        "active": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["text", "active", "updatedByUid", "updatedAt"]
+    },
+    "Sponsor": {
+      "title": "Sponsor",
+      "description": "Admin-managed sponsor banner card.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 70 },
+        "imageUrl": { "type": "string", "maxLength": 400 },
+        "linkUrl": { "type": "string", "maxLength": 400 },
+        "description": { "type": "string", "maxLength": 160 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "active", "createdAt"]
+    },
+    "UserRosterPreset": {
+      "title": "UserRosterPreset",
+      "description": "Personal saved FC card and custom squad preset.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "card": { "type": "object" },
+        "customPlayers": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Private user account metadata with PII isolation."
+    },
+    "/publicProfiles/{uid}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "Public player display profiles and FC 27 card stats."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Authoritative admin role markers."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/MatchRoom" },
+      "description": "Live 7v7 match rooms with tactical roster map."
+    },
+    "/rooms/{roomId}/messages/{msgId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "In-room real-time chat messages."
+    },
+    "/generalChat/{msgId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Platform-wide live lobby chat messages."
+    },
+    "/tournaments/{tournamentId}": {
+      "schema": { "$ref": "#/entities/Tournament" },
+      "description": "Football tournaments, fixtures, and standings."
+    },
+    "/matchHistory/{matchId}": {
+      "schema": { "$ref": "#/entities/MatchHistoryItem" },
+      "description": "Archived completed match scores."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "User-targeted notifications."
+    },
+    "/contactMessages/{msgId}": {
+      "schema": { "$ref": "#/entities/ContactMessage" },
+      "description": "Contact form messages readable only by admins."
+    },
+    "/contactRateLimits/{uid}": {
+      "schema": { "$ref": "#/entities/ContactRateLimit" },
+      "description": "Cooldown tracker for contact form rate limiting."
+    },
+    "/announcements/{docId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Site-wide announcement ticker."
+    },
+    "/sponsors/{sponsorId}": {
+      "schema": { "$ref": "#/entities/Sponsor" },
+      "description": "Admin-managed sponsors."
+    },
+    "/userRosters/{uid}": {
+      "schema": { "$ref": "#/entities/UserRosterPreset" },
+      "description": "Personal saved FC card and custom squad presets."
+    }
+  }
+}
