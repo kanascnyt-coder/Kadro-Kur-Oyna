@@ -17,6 +17,10 @@ import { ContactView } from './components/ContactView';
 import { CreateRoomModal } from './components/CreateRoomModal';
 import { DiscoverView } from './components/DiscoverView';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import {
+  HalisahaRandevuView,
+  type RoomPrefillPayload,
+} from '../HalisahaRandevuView'; // <-- Dosya konumuna göre yolu kontrol edin
 import { Navbar } from './components/Navbar';
 import { NotificationsModal } from './components/NotificationsModal';
 import { PinModal } from './components/PinModal';
@@ -28,6 +32,7 @@ import { WelcomeView } from './components/WelcomeView';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ToastProvider, useToast } from './contexts/ToastContext';
 import { db, handleFirestoreError, OperationType } from './firebase';
+import type { Facility } from '../bookingService'; // <-- Dosya konumuna göre yolu kontrol edin
 import type {
   AnnouncementData,
   AppView,
@@ -49,10 +54,12 @@ function KadroKurShell() {
   const [rooms, setRooms] = useState<MatchRoom[]>([]);
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [sponsors, setSponsors] = useState<SponsorItem[]>([]);
+  const [facilities, setFacilities] = useState<Facility[]>([]);
   const [matchHistory, setMatchHistory] = useState<MatchHistoryItem[]>([]);
   const [generalMessages, setGeneralMessages] = useState<ChatMessage[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [announcement, setAnnouncement] = useState<AnnouncementData | null>(null);
+  const [bookingPrefill, setBookingPrefill] = useState<RoomPrefillPayload | null>(null);
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [createRoomOpen, setCreateRoomOpen] = useState(false);
@@ -100,6 +107,19 @@ function KadroKurShell() {
       (err) => handleFirestoreError(err, OperationType.LIST, 'sponsors')
     );
 
+    const unsubFacilities = onSnapshot(
+      query(collection(db, 'facilities'), limit(100)),
+      (snap) => {
+        setFacilities(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<Facility, 'id'>),
+          }))
+        );
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'facilities')
+    );
+
     const unsubHistory = onSnapshot(
       query(collection(db, 'matchHistory'), orderBy('createdAt', 'desc'), limit(20)),
       (snap) => {
@@ -125,6 +145,7 @@ function KadroKurShell() {
       unsubRooms();
       unsubTours();
       unsubSponsors();
+      unsubFacilities();
       unsubHistory();
       unsubAnnouncement();
     };
@@ -253,6 +274,16 @@ function KadroKurShell() {
     setCreateRoomOpen(true);
   };
 
+  const handleOpenCreateRoomWithBooking = (prefill: RoomPrefillPayload) => {
+    if (!user) {
+      showToast('Maç odası oluşturmak için önce giriş yapmalısınız.', 'warn');
+      setAuthModalOpen(true);
+      return;
+    }
+    setBookingPrefill(prefill);
+    setCreateRoomOpen(true);
+  };
+
   const unreadNotificationsCount = notifications.filter((n) => !n.read).length;
 
   return (
@@ -317,6 +348,26 @@ function KadroKurShell() {
           />
         )}
 
+        {currentView === 'booking' && (
+          <section className="mx-auto max-w-6xl px-4 py-6">
+            <HalisahaRandevuView
+              currentUser={
+                user
+                  ? {
+                      uid: user.uid,
+                      displayName: user.displayName,
+                      email: user.email,
+                      emailVerified: user.emailVerified,
+                    }
+                  : null
+              }
+              facilities={facilities}
+              onOpenCreateRoomWithBooking={handleOpenCreateRoomWithBooking}
+              onRequireAuth={() => setAuthModalOpen(true)}
+            />
+          </section>
+        )}
+
         {currentView === 'about' && <AboutView />}
 
         {currentView === 'contact' && (
@@ -343,8 +394,14 @@ function KadroKurShell() {
 
       <CreateRoomModal
         open={createRoomOpen}
-        onClose={() => setCreateRoomOpen(false)}
-        onCreated={(roomId) => openRoom(roomId)}
+        onClose={() => {
+          setCreateRoomOpen(false);
+          setBookingPrefill(null);
+        }}
+        onCreated={(roomId) => {
+          setBookingPrefill(null);
+          openRoom(roomId);
+        }}
       />
 
       <PinModal
