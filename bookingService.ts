@@ -10,6 +10,7 @@ import {
   serverTimestamp,
   setDoc,
   Timestamp,
+  updateDoc,
   where,
   type Unsubscribe,
 } from "firebase/firestore";
@@ -17,7 +18,83 @@ import { db } from "./src/firebase";
 
 export const HOLD_DURATION_MS = 4 * 60 * 1000; // 4 dakika
 
+/**
+ * Sistem genelinde abonelik ücretlendirmesi aktif mi?
+ * İlk etapta false (ücretsiz tanıtım dönemi) olarak başlar.
+ * İstediğiniz zaman true yapabilir veya Firestore `platformSettings/billing` üzerinden yönetebilirsiniz.
+ */
+export const DEFAULT_PAID_BILLING_ACTIVE = false;
+
+export type SubscriptionPlanId = "starter_free_promo" | "standard_monthly" | "pro_monthly";
+export type SubscriptionStatus = "trial_free" | "active" | "past_due" | "expired" | "cancelled";
 export type SlotStatus = "available" | "held" | "booked" | "closed";
+
+export interface SubscriptionPlan {
+  id: SubscriptionPlanId;
+  name: string;
+  monthlyPriceTry: number;
+  maxFields: number;
+  description: string;
+  features: string[];
+}
+
+export const SUBSCRIPTION_PLANS: SubscriptionPlan[] = [
+  {
+    id: "starter_free_promo",
+    name: "Lansman Ücretsiz Plan",
+    monthlyPriceTry: 0,
+    maxFields: 2,
+    description: "İlk etap lansman döneminde ücretsiz kullanım ve anlık saat/randevu yönetimi.",
+    features: [
+      "En fazla 2 saha yönetimi",
+      "4 dk kilit & sıra sistemi",
+      "Canlı randevu defteri",
+    ],
+  },
+  {
+    id: "standard_monthly",
+    name: "Standart Aylık İşletme",
+    monthlyPriceTry: 1490,
+    maxFields: 4,
+    description: "Aktif halısaha işletmeleri için tam kapsamlı aylık abonelik paketi.",
+    features: [
+      "En fazla 4 saha yönetimi",
+      "Saat açma/kapama ve dinamik fiyat",
+      "Aylık ciro ve iptal raporları",
+    ],
+  },
+  {
+    id: "pro_monthly",
+    name: "Pro Kompleks Aylık",
+    monthlyPriceTry: 2490,
+    maxFields: 12,
+    description: "Çok sahalı kompleksler için sınırsıza yakın saha ve öncelikli destek.",
+    features: [
+      "12 sahaya kadar yönetim",
+      "Tüm saatlik ve günlük raporlar",
+      "Öncelikli işletme desteği",
+    ],
+  },
+];
+
+export interface PlatformBillingConfig {
+  paidBillingActive: boolean;
+  promoBannerText: string;
+  defaultMonthlyPriceTry: number;
+  updatedAt?: unknown;
+}
+
+export interface FacilitySubscription {
+  planId: SubscriptionPlanId;
+  planName: string;
+  status: SubscriptionStatus;
+  monthlyPriceTry: number;
+  isFreePromo: boolean;
+  currentPeriodStartMs: number;
+  currentPeriodEndMs: number;
+  autoRenew: boolean;
+  paymentNote?: string;
+}
 
 export interface QueueEntry {
   uid: string;
@@ -58,11 +135,15 @@ export interface Facility {
   name: string;
   city: string;
   district: string;
+  phone?: string;
   managerUid?: string | null;
+  managerName?: string | null;
+  managerEmail?: string | null;
   notes?: string;
   operatingHours: string[]; // ["18:00", "19:00", ...]
   fields: FacilityField[];
   isActive?: boolean;
+  subscription?: FacilitySubscription;
 }
 
 export interface BookingRecord {
@@ -80,6 +161,7 @@ export interface BookingRecord {
   userName: string;
   userEmail?: string | null;
   status: "confirmed" | "cancelled_by_user" | "cancelled_by_facility" | "completed";
+  cancelReason?: string | null;
   linkedRoomId?: string | null;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -101,9 +183,282 @@ export function addOneHour(startTime: string): string {
   return `${String(h).padStart(2, "0")}:${mStr || "00"}`;
 }
 
+export function createDefaultSubscription(planId: SubscriptionPlanId = "starter_free_promo"): FacilitySubscription {
+  const now = Date.now();
+  const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+  const plan = SUBSCRIPTION_PLANS.find((p) => p.id === planId) || SUBSCRIPTION_PLANS[0];
+  const isFree = plan.monthlyPriceTry === 0 || !DEFAULT_PAID_BILLING_ACTIVE;
+
+  return {
+    planId: plan.id,
+    planName: plan.name,
+    status: isFree ? "trial_free" : "active",
+    monthlyPriceTry: plan.monthlyPriceTry,
+    isFreePromo: isFree,
+    currentPeriodStartMs: now,
+    currentPeriodEndMs: now + thirtyDaysMs,
+    autoRenew: true,
+    paymentNote: isFree ? "İlk etap ücretsiz tanıtım dönemi" : "Aylık abonelik aktif",
+  };
+}
+
+/**
+ * Tesisin aktif/geçerli bir aboneliği olup olmadığını kontrol eder.
+ * Sistem genelinde paidBillingActive kapalıysa tüm tesisler erişebilir.
+ */
+export function hasActiveFacilityAccess(
+  facility: Facility,
+  paidBillingActive: boolean
+): { allowed: boolean; reason?: string } {
+  if (facility.isActive === false) {
+    return { allowed: false, reason: "Tesis şu an pasif durumda." };
+  }
+
+  if (!paidBillingActive) {
+    return { allowed: true };
+  }
+
+  const sub = facility.subscription;
+  if (!sub) {
+    return { allowed: false, reason: "Abonelik kaydı bulunamadı." };
+  }
+
+  const now = Date.now();
+  const statusOk = sub.status === "active" || sub.status === "trial_free";
+  const periodOk = typeof sub.currentPeriodEndMs === "number" ? sub.currentPeriodEndMs > now : true;
+
+  if (!statusOk || !periodOk) {
+    return {
+      allowed: false,
+      reason: "Aylık abonelik süresi dolmuş veya ödeme bekleniyor.",
+    };
+  }
+
+  return { allowed: true };
+}
+
+/**
+ * Platform abonelik ayarını dinler (ilk etap ücretsiz -> aylık ücretli geçiş anahtarı).
+ */
+export function subscribeToBillingConfig(
+  onChange: (cfg: PlatformBillingConfig) => void
+): Unsubscribe {
+  const ref = doc(db, "platformSettings", "billing");
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        onChange({
+          paidBillingActive: DEFAULT_PAID_BILLING_ACTIVE,
+          promoBannerText: "İlk etap tüm tesis sahipleri için ücretsiz! İleride aylık abonelik sistemine geçilecektir.",
+          defaultMonthlyPriceTry: 1490,
+        });
+        return;
+      }
+      const d = snap.data() as Partial<PlatformBillingConfig>;
+      onChange({
+        paidBillingActive: Boolean(d.paidBillingActive),
+        promoBannerText:
+          d.promoBannerText ||
+          "İlk etap tüm tesis sahipleri için ücretsiz! İleride aylık abonelik sistemine geçilecektir.",
+        defaultMonthlyPriceTry: typeof d.defaultMonthlyPriceTry === "number" ? d.defaultMonthlyPriceTry : 1490,
+      });
+    },
+    () => {
+      onChange({
+        paidBillingActive: DEFAULT_PAID_BILLING_ACTIVE,
+        promoBannerText: "İlk etap tüm tesis sahipleri için ücretsiz!",
+        defaultMonthlyPriceTry: 1490,
+      });
+    }
+  );
+}
+
+export async function updatePlatformBillingConfig(
+  cfg: Pick<PlatformBillingConfig, "paidBillingActive" | "promoBannerText" | "defaultMonthlyPriceTry">
+): Promise<void> {
+  await setDoc(
+    doc(db, "platformSettings", "billing"),
+    {
+      ...cfg,
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+}
+
+/**
+ * Tesis sahibinin kendi abonelik planını seçmesini/yenilemesini sağlar.
+ * Ücretli dönem aktifse ve ücretli plan seçildiyse, ödeme onayı bekleyen/aktif dönem başlatır.
+ */
+export async function selectFacilitySubscriptionPlan(params: {
+  facilityId: string;
+  planId: SubscriptionPlanId;
+  paidBillingActive: boolean;
+}): Promise<void> {
+  const { facilityId, planId, paidBillingActive } = params;
+  const plan = SUBSCRIPTION_PLANS.find((p) => p.id === planId) || SUBSCRIPTION_PLANS[0];
+  const now = Date.now();
+  const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+
+  const isFreeNow = !paidBillingActive || plan.monthlyPriceTry === 0;
+
+  const subscription: FacilitySubscription = {
+    planId: plan.id,
+    planName: plan.name,
+    status: isFreeNow ? "trial_free" : "active",
+    monthlyPriceTry: plan.monthlyPriceTry,
+    isFreePromo: isFreeNow,
+    currentPeriodStartMs: now,
+    currentPeriodEndMs: now + thirtyDaysMs,
+    autoRenew: true,
+    paymentNote: isFreeNow
+      ? paidBillingActive
+        ? "Ücretsiz plan aktif"
+        : "İlk etap ücretsiz kullanım dönemi"
+      : `Aylık ${plan.monthlyPriceTry} TL abonelik tanımlandı`,
+  };
+
+  await updateDoc(doc(db, "facilities", facilityId), {
+    subscription,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+/**
+ * Süper admin tarafından tesisin abonelik durumunu veya süresini manuel güncelleme.
+ */
+export async function adminSetFacilitySubscription(params: {
+  facilityId: string;
+  status: SubscriptionStatus;
+  planId: SubscriptionPlanId;
+  monthlyPriceTry: number;
+  extraDays?: number;
+  paymentNote?: string;
+}): Promise<void> {
+  const { facilityId, status, planId, monthlyPriceTry, extraDays = 30, paymentNote } = params;
+  const plan = SUBSCRIPTION_PLANS.find((p) => p.id === planId) || SUBSCRIPTION_PLANS[1];
+  const now = Date.now();
+  const durationMs = Math.max(1, extraDays) * 24 * 60 * 60 * 1000;
+
+  const subscription: FacilitySubscription = {
+    planId: plan.id,
+    planName: plan.name,
+    status,
+    monthlyPriceTry,
+    isFreePromo: monthlyPriceTry === 0 || status === "trial_free",
+    currentPeriodStartMs: now,
+    currentPeriodEndMs: now + durationMs,
+    autoRenew: status === "active" || status === "trial_free",
+    paymentNote: paymentNote || "Yönetici tarafından güncellendi",
+  };
+
+  await updateDoc(doc(db, "facilities", facilityId), {
+    subscription,
+    updatedAt: serverTimestamp(),
+  });
+}
+
+/**
+ * Halısaha sahibinin üye olarak kendi tesisini sisteme kaydetmesi.
+ */
+export async function registerOwnerFacility(params: {
+  owner: { uid: string; displayName: string; email?: string | null };
+  name: string;
+  city: string;
+  district: string;
+  phone?: string;
+  notes?: string;
+  operatingHours: string[];
+  fields: FacilityField[];
+  selectedPlanId?: SubscriptionPlanId;
+  paidBillingActive?: boolean;
+}): Promise<string> {
+  const {
+    owner,
+    name,
+    city,
+    district,
+    phone,
+    notes,
+    operatingHours,
+    fields,
+    selectedPlanId = "starter_free_promo",
+    paidBillingActive = DEFAULT_PAID_BILLING_ACTIVE,
+  } = params;
+
+  const subscription = createDefaultSubscription(
+    paidBillingActive && selectedPlanId === "starter_free_promo"
+      ? "standard_monthly"
+      : selectedPlanId
+  );
+
+  // Kullanıcı dokümanına da işletmeci rolü bilgisini yazalım (mevcut rolü "admin" ise bozmayalım)
+  const userRef = doc(db, "users", owner.uid);
+  const userSnap = await getDoc(userRef);
+  const existingRole = userSnap.exists() ? userSnap.data()?.role : undefined;
+
+  await setDoc(
+    userRef,
+    {
+      uid: owner.uid,
+      displayName: owner.displayName,
+      email: owner.email || null,
+      role: existingRole === "admin" ? "admin" : existingRole || "facility_owner",
+      isFacilityOwner: true,
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+
+  const facilityRef = await addDoc(collection(db, "facilities"), {
+    name: name.trim(),
+    city: city.trim(),
+    district: district.trim(),
+    phone: phone?.trim() || "",
+    managerUid: owner.uid,
+    managerName: owner.displayName,
+    managerEmail: owner.email || null,
+    notes: notes?.trim() || "",
+    operatingHours,
+    fields,
+    isActive: true,
+    subscription,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  return facilityRef.id;
+}
+
+/**
+ * Tesis sahibinin kendi tesis bilgilerini, sahalarını ve çalışma saatlerini güncellemesi.
+ */
+export async function updateFacilityByOwner(params: {
+  facilityId: string;
+  name: string;
+  city: string;
+  district: string;
+  phone?: string;
+  notes?: string;
+  operatingHours: string[];
+  fields: FacilityField[];
+}): Promise<void> {
+  const { facilityId, name, city, district, phone, notes, operatingHours, fields } = params;
+  await updateDoc(doc(db, "facilities", facilityId), {
+    name: name.trim(),
+    city: city.trim(),
+    district: district.trim(),
+    phone: phone?.trim() || "",
+    notes: notes?.trim() || "",
+    operatingHours,
+    fields,
+    updatedAt: serverTimestamp(),
+  });
+}
+
 /**
  * Seçili tesis, saha ve tarih için tüm slotları anlık dinler.
- * Henüz Firestore'da oluşturulmamış saatler için varsayılan "available" görünüm üretir.
  */
 export function subscribeToDaySlots(
   facility: Facility,
@@ -189,7 +544,6 @@ function createInitialSlotPayload(
 
 /**
  * Müsait bir saati (veya süresi dolmuş kilidi) 4 dakikalığına mevcut kullanıcıya kilitler.
- * Sıra doluysa ve kullanıcı sıradaki ilk kişi değilse sıraya girer.
  */
 export async function claimSlotHold(params: {
   facility: Facility;
@@ -269,8 +623,7 @@ export async function claimSlotHold(params: {
 }
 
 /**
- * 4 dakikalık kilit süresi dolduğunda kilidi düşürür;
- * sıradaki ilk kullanıcı varsa 4 dakikalık yeni kilidi ona devreder.
+ * 4 dakikalık kilit süresi dolduğunda kilidi düşürür; sıradaki ilk kullanıcıya devreder.
  */
 export async function processExpiredHoldOrTransfer(slotId: string): Promise<void> {
   const slotRef = doc(db, "slotStates", slotId);
@@ -428,6 +781,7 @@ export async function confirmSlotBooking(params: {
         userName: user.displayName,
         userEmail: user.email || null,
         status: "confirmed",
+        cancelReason: null,
         linkedRoomId: null,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -515,6 +869,53 @@ export async function managerUpdateSlot(params: {
 }
 
 /**
+ * Tesis sahibinin kendi tesisine ait randevuları getirmesi.
+ */
+export async function fetchFacilityBookings(facilityId: string): Promise<BookingRecord[]> {
+  const q = query(collection(db, "bookings"), where("facilityId", "==", facilityId));
+  const snap = await getDocs(q);
+  return snap.docs.map((d) => ({ id: d.id, ...(d.data() as BookingRecord) }));
+}
+
+/**
+ * Tesis sahibinin randevuyu iptal etmesi ve ilgili slotu tekrar boşa çıkarması.
+ */
+export async function cancelBookingByFacility(params: {
+  bookingId: string;
+  slotId: string;
+  reason?: string;
+}): Promise<void> {
+  const { bookingId, slotId, reason } = params;
+  const bookingRef = doc(db, "bookings", bookingId);
+  const slotRef = doc(db, "slotStates", slotId);
+
+  await runTransaction(db, async (tx) => {
+    const bSnap = await tx.get(bookingRef);
+    if (!bSnap.exists()) return;
+
+    tx.update(bookingRef, {
+      status: "cancelled_by_facility",
+      cancelReason: reason?.trim() || "Tesis tarafından iptal edildi",
+      updatedAt: serverTimestamp(),
+    });
+
+    const sSnap = await tx.get(slotRef);
+    if (sSnap.exists() && sSnap.data()?.bookingId === bookingId) {
+      tx.update(slotRef, {
+        status: "available",
+        bookedByUid: null,
+        bookingId: null,
+        heldByUid: null,
+        heldByName: null,
+        holdStartedAtMs: null,
+        holdExpiresAtMs: null,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  });
+}
+
+/**
  * Kullanıcının kendi onaylanmış randevularını getirir.
  */
 export async function fetchUserBookings(userUid: string): Promise<BookingRecord[]> {
@@ -533,15 +934,22 @@ export async function getBookingById(bookingId: string): Promise<BookingRecord |
 }
 
 /**
- * İlk testler için örnek bir tesis oluşturma yardımcısı (isteğe bağlı).
+ * İlk testler için örnek bir tesis oluşturma yardımcısı.
  */
-export async function seedSampleFacility(facilityId = "ataturk-spor-kompleksi"): Promise<void> {
+export async function seedSampleFacility(
+  facilityId = "ataturk-spor-kompleksi",
+  managerUid?: string | null
+): Promise<void> {
   await setDoc(
     doc(db, "facilities", facilityId),
     {
       name: "Atatürk Spor Kompleksi",
       city: "İstanbul - Avrupa Yakası",
       district: "Çatalca",
+      phone: "0530 000 00 00",
+      managerUid: managerUid || null,
+      managerName: null,
+      managerEmail: null,
       notes: "Krampon yasak, maçtan 15 dk önce sahada olun.",
       operatingHours: ["18:00", "19:00", "20:00", "21:00", "22:00", "23:00"],
       fields: [
@@ -549,6 +957,7 @@ export async function seedSampleFacility(facilityId = "ataturk-spor-kompleksi"):
         { id: "saha-2", name: "Saha 2 (7v7)", capacity: 14, defaultPrice: 4200 },
       ],
       isActive: true,
+      subscription: createDefaultSubscription("starter_free_promo"),
       createdAt: Timestamp.now(),
       updatedAt: Timestamp.now(),
     },
@@ -560,6 +969,7 @@ export async function createFacilityDocument(data: Omit<Facility, "id">): Promis
   const ref = await addDoc(collection(db, "facilities"), {
     ...data,
     isActive: data.isActive ?? true,
+    subscription: data.subscription || createDefaultSubscription("starter_free_promo"),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
