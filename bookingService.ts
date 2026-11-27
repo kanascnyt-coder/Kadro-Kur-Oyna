@@ -13,8 +13,8 @@ import {
   where,
   type Unsubscribe,
 } from "firebase/firestore";
-// Kendi Firebase db örneğinizin yoluna göre güncelleyin:
-import { db } from "../firebase";
+// Dosya kök dizindeyse "./firebase", src altındaysa "./src/firebase" olarak ayarlayın:
+import { db } from "./firebase";
 
 export const HOLD_DURATION_MS = 4 * 60 * 1000; // 4 dakika
 
@@ -227,12 +227,10 @@ export async function claimSlotHold(params: {
       typeof current.holdExpiresAtMs === "number" &&
       current.holdExpiresAtMs > now;
 
-    // Zaten bu kullanıcıda aktif kilit varsa süreyi sıfırlamadan devam et
     if (isHoldActive && current.heldByUid === user.uid) {
       return { outcome: "held" };
     }
 
-    // Başkasında aktif kilit varsa ve sıra boş değilse kullanıcıyı sıraya ekle
     if (isHoldActive || current.queue.length > 0) {
       const alreadyInQueue = current.queue.some((q) => q.uid === user.uid);
       const nextQueue = alreadyInQueue
@@ -253,7 +251,6 @@ export async function claimSlotHold(params: {
       return { outcome: "queued", queuePosition: pos };
     }
 
-    // Slot müsait veya süresi dolmuş ve sıra boş -> 4 dakikalık kilit aç
     tx.set(
       slotRef,
       {
@@ -445,7 +442,7 @@ export async function confirmSlotBooking(params: {
         heldByName: null,
         holdStartedAtMs: null,
         holdExpiresAtMs: null,
-        queue: [], // Randevu onaylandığı için bekleyen sıra kapanır
+        queue: [],
         updatedAt: serverTimestamp(),
       });
     });
@@ -502,7 +499,6 @@ export async function managerUpdateSlot(params: {
         { merge: true }
       );
     } else {
-      // Kilit veya onaylı randevu yoksa "available" yap
       const keepBooked = base.status === "booked";
       tx.set(
         slotRef,
@@ -555,6 +551,7 @@ export async function seedSampleFacility(facilityId = "ataturk-spor-kompleksi"):
       ],
       isActive: true,
       createdAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
     },
     { merge: true }
   );
@@ -565,6 +562,7 @@ export async function createFacilityDocument(data: Omit<Facility, "id">): Promis
     ...data,
     isActive: data.isActive ?? true,
     createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   });
   return ref.id;
 }
