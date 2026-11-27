@@ -13,8 +13,7 @@ import {
   where,
   type Unsubscribe,
 } from "firebase/firestore";
-// Dosya kök dizindeyse "./firebase", src altındaysa "./src/firebase" olarak ayarlayın:
-import { db } from "./firebase";
+import { db } from "./src/firebase";
 
 export const HOLD_DURATION_MS = 4 * 60 * 1000; // 4 dakika
 
