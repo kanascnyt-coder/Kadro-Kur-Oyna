@@ -38,6 +38,12 @@ service cloud.firestore {
       );
     }
 
+    function isFacilityManagerDoc(facilityId) {
+      return isVerifiedUser() && isValidId(facilityId) &&
+        exists(/databases/$(database)/documents/facilities/$(facilityId)) &&
+        get(/databases/$(database)/documents/facilities/$(facilityId)).data.managerUid == request.auth.uid;
+    }
+
     // ==================== VALIDATION BLUEPRINTS ====================
     function isValidUserPrivate(data) {
       return data.keys().hasAll(['uid', 'name', 'email', 'role', 'createdAt']) &&
@@ -200,6 +206,80 @@ service cloud.firestore {
         data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
         (!('card' in data) || (data.card is map && data.card.size() <= 20)) &&
         (!('customPlayers' in data) || (data.customPlayers is map && data.customPlayers.size() <= 30)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidFacility(data) {
+      return data.keys().hasAll(['name', 'city', 'district', 'operatingHours', 'fields', 'isActive']) &&
+        data.keys().hasOnly(['name', 'city', 'district', 'managerUid', 'notes', 'operatingHours', 'fields', 'isActive', 'createdAt', 'updatedAt']) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+        data.city is string && data.city.size() >= 2 && data.city.size() <= 80 &&
+        data.district is string && data.district.size() >= 2 && data.district.size() <= 80 &&
+        (!('managerUid' in data) || data.managerUid == null || (data.managerUid is string && data.managerUid.size() <= 128)) &&
+        (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 300)) &&
+        data.operatingHours is list && data.operatingHours.size() >= 1 && data.operatingHours.size() <= 24 &&
+        data.fields is list && data.fields.size() >= 1 && data.fields.size() <= 20 &&
+        data.isActive is bool;
+    }
+
+    function isValidSlotState(data) {
+      return data.keys().hasAll([
+          'facilityId', 'facilityName', 'fieldId', 'fieldName',
+          'date', 'startTime', 'endTime', 'price', 'status', 'queue'
+        ]) &&
+        data.keys().hasOnly([
+          'facilityId', 'facilityName', 'fieldId', 'fieldName',
+          'date', 'startTime', 'endTime', 'price', 'status',
+          'closeReason', 'heldByUid', 'heldByName',
+          'holdStartedAtMs', 'holdExpiresAtMs', 'queue',
+          'bookedByUid', 'bookingId', 'updatedAt'
+        ]) &&
+        isValidId(data.facilityId) &&
+        isValidId(data.fieldId) &&
+        data.facilityName is string && data.facilityName.size() >= 2 && data.facilityName.size() <= 100 &&
+        data.fieldName is string && data.fieldName.size() >= 1 && data.fieldName.size() <= 80 &&
+        data.date is string && data.date.size() >= 8 && data.date.size() <= 20 &&
+        data.startTime is string && data.startTime.size() >= 4 && data.startTime.size() <= 10 &&
+        data.endTime is string && data.endTime.size() >= 4 && data.endTime.size() <= 10 &&
+        data.price is number && data.price >= 0 && data.price <= 200000 &&
+        data.status in ['available', 'held', 'booked', 'closed'] &&
+        (!('closeReason' in data) || data.closeReason == null || (data.closeReason is string && data.closeReason.size() <= 200)) &&
+        (!('heldByUid' in data) || data.heldByUid == null || (data.heldByUid is string && data.heldByUid.size() <= 128)) &&
+        (!('heldByName' in data) || data.heldByName == null || (data.heldByName is string && data.heldByName.size() <= 80)) &&
+        (!('holdStartedAtMs' in data) || data.holdStartedAtMs == null || data.holdStartedAtMs is number) &&
+        (!('holdExpiresAtMs' in data) || data.holdExpiresAtMs == null || data.holdExpiresAtMs is number) &&
+        data.queue is list && data.queue.size() <= 50 &&
+        (!('bookedByUid' in data) || data.bookedByUid == null || (data.bookedByUid is string && data.bookedByUid.size() <= 128)) &&
+        (!('bookingId' in data) || data.bookingId == null || (data.bookingId is string && data.bookingId.size() <= 128)) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidBooking(data) {
+      return data.keys().hasAll([
+          'slotId', 'facilityId', 'facilityName', 'fieldId', 'fieldName',
+          'date', 'startTime', 'endTime', 'price', 'userUid', 'userName',
+          'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'slotId', 'facilityId', 'facilityName', 'fieldId', 'fieldName',
+          'date', 'startTime', 'endTime', 'price', 'userUid', 'userName',
+          'userEmail', 'status', 'linkedRoomId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.slotId) &&
+        isValidId(data.facilityId) &&
+        isValidId(data.fieldId) &&
+        data.facilityName is string && data.facilityName.size() >= 2 && data.facilityName.size() <= 100 &&
+        data.fieldName is string && data.fieldName.size() >= 1 && data.fieldName.size() <= 80 &&
+        data.date is string && data.date.size() >= 8 && data.date.size() <= 20 &&
+        data.startTime is string && data.startTime.size() >= 4 && data.startTime.size() <= 10 &&
+        data.endTime is string && data.endTime.size() >= 4 && data.endTime.size() <= 10 &&
+        data.price is number && data.price >= 0 && data.price <= 200000 &&
+        data.userUid is string && data.userUid.size() >= 1 && data.userUid.size() <= 128 &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80 &&
+        (!('userEmail' in data) || data.userEmail == null || (data.userEmail is string && data.userEmail.size() <= 160)) &&
+        data.status in ['confirmed', 'cancelled_by_user', 'cancelled_by_facility', 'completed'] &&
+        (!('linkedRoomId' in data) || data.linkedRoomId == null || (data.linkedRoomId is string && data.linkedRoomId.size() <= 128)) &&
+        data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
@@ -412,6 +492,60 @@ service cloud.firestore {
         incoming().uid == uid &&
         incoming().updatedAt == request.time;
       allow delete: if isVerifiedUser() && isValidId(uid) && (isOwner(uid) || isAdmin());
+    }
+
+    // Halisaha Facilities (Managers + Admins)
+    match /facilities/{facilityId} {
+      allow get: if isValidId(facilityId);
+      allow list: if request.query.limit <= 100;
+      allow create: if isValidId(facilityId) && isValidFacility(incoming()) && (
+        isAdmin() ||
+        (isVerifiedUser() && incoming().managerUid == request.auth.uid)
+      );
+      allow update: if isValidId(facilityId) && isValidFacility(incoming()) && (
+        isAdmin() ||
+        isFacilityManagerDoc(facilityId)
+      );
+      allow delete: if isAdmin() && isValidId(facilityId);
+    }
+
+    // Slot Holds, 4-Min Queue & Availability
+    match /slotStates/{slotId} {
+      allow get: if isValidId(slotId);
+      allow list: if request.query.limit <= 200;
+      allow create, update: if isValidId(slotId) && isValidSlotState(incoming()) && (
+        isAdmin() ||
+        isFacilityManagerDoc(incoming().facilityId) ||
+        isVerifiedUser()
+      );
+      allow delete: if isAdmin() && isValidId(slotId);
+    }
+
+    // Confirmed Bookings
+    match /bookings/{bookingId} {
+      allow get: if isSignedIn() && isValidId(bookingId) && (
+        isAdmin() ||
+        existing().userUid == request.auth.uid ||
+        isFacilityManagerDoc(existing().facilityId)
+      );
+      allow list: if isSignedIn() && request.query.limit <= 100 && (
+        isAdmin() ||
+        resource.data.userUid == request.auth.uid
+      );
+      allow create: if isVerifiedUser() && isValidId(bookingId) &&
+        isValidBooking(incoming()) &&
+        incoming().userUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(bookingId) && isValidBooking(incoming()) &&
+        incoming().userUid == existing().userUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          isFacilityManagerDoc(existing().facilityId) ||
+          (isVerifiedUser() && existing().userUid == request.auth.uid)
+        );
+      allow delete: if isAdmin() && isValidId(bookingId);
     }
   }
 }
