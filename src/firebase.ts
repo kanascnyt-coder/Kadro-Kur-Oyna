@@ -3,6 +3,27 @@ import { getAnalytics, isSupported, type Analytics } from "firebase/analytics";
 import { getAuth, GoogleAuthProvider } from "firebase/auth";
 import { doc, getDocFromServer, getFirestore } from "firebase/firestore";
 
+export type OperationType =
+  | "get"
+  | "list"
+  | "create"
+  | "update"
+  | "delete"
+  | "write";
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string;
+    email?: string | null;
+    emailVerified?: boolean;
+    isAnonymous?: boolean;
+    providerIds: string[];
+  };
+}
+
 const firebaseConfig = {
   apiKey: "AIzaSyDHFNRcKL9iuuE6IL8NLJ1FkH9m51jxoXM",
   authDomain: "kadro-kur-oyna.firebaseapp.com",
@@ -31,6 +52,31 @@ if (typeof window !== "undefined") {
     .catch(() => {
       // Analytics is optional in restricted environments
     });
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null = null
+): never {
+  const currentUser = auth.currentUser;
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    operationType,
+    path,
+    authInfo: {
+      userId: currentUser?.uid,
+      email: currentUser?.email,
+      emailVerified: currentUser?.emailVerified,
+      isAnonymous: currentUser?.isAnonymous,
+      providerIds: currentUser
+        ? currentUser.providerData.map((p) => p.providerId)
+        : [],
+    },
+  };
+
+  console.error("Firestore Error:", JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
 }
 
 export async function verifyFirestoreConnection(): Promise<boolean> {
