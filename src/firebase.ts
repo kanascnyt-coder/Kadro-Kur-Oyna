@@ -4,13 +4,13 @@ import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 
 const firebaseConfig = {
-  apiKey: 'AIzaSyAXGFyNDHhmldRLYfT3atFx0-yfGgg9ViU',
-  authDomain: 'kadrookur.firebaseapp.com',
-  projectId: 'kadrookur',
-  storageBucket: 'kadrookur.firebasestorage.app',
-  messagingSenderId: '315270076732',
-  appId: '1:315270076732:web:6906595c7885f451cea639',
-  measurementId: 'G-B2YDQ4J9CC',
+  apiKey: 'KADRO_KUR_OYNA_API_KEY',
+  authDomain: 'kadro-kur-oyna.firebaseapp.com',
+  projectId: 'kadro-kur-oyna',
+  storageBucket: 'kadro-kur-oyna.firebasestorage.app',
+  messagingSenderId: 'KADRO_KUR_OYNA_MESSAGING_SENDER_ID',
+  appId: 'KADRO_KUR_OYNA_APP_ID',
+  measurementId: 'KADRO_KUR_OYNA_MEASUREMENT_ID',
 };
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
