@@ -3,13 +3,16 @@ import { getAnalytics, isSupported, type Analytics } from "firebase/analytics";
 import { getAuth, GoogleAuthProvider } from "firebase/auth";
 import { doc, getDocFromServer, getFirestore } from "firebase/firestore";
 
-export type OperationType =
-  | "get"
-  | "list"
-  | "create"
-  | "update"
-  | "delete"
-  | "write";
+export const OperationType = {
+  GET: "get",
+  LIST: "list",
+  CREATE: "create",
+  UPDATE: "update",
+  DELETE: "delete",
+  WRITE: "write",
+} as const;
+
+export type OperationType = (typeof OperationType)[keyof typeof OperationType];
 
 export interface FirestoreErrorInfo {
   error: string;
