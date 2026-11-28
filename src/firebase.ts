@@ -3,6 +3,8 @@ import { getAnalytics, isSupported, type Analytics } from "firebase/analytics";
 import { getAuth, GoogleAuthProvider } from "firebase/auth";
 import { doc, getDocFromServer, getFirestore } from "firebase/firestore";
 
+export const BOOTSTRAPPED_ADMIN_EMAIL = "kanascnyt@gmail.com";
+
 export const OperationType = {
   GET: "get",
   LIST: "list",
@@ -89,6 +91,10 @@ export async function verifyFirestoreConnection(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export async function testConnection(): Promise<boolean> {
+  return verifyFirestoreConnection();
 }
 
 export default app;
