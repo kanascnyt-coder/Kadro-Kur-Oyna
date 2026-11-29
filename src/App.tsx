@@ -19,8 +19,9 @@ import { DiscoverView } from './components/DiscoverView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import {
   HalisahaRandevuView,
+  type FacilityItem,
   type RoomPrefillPayload,
-} from '../HalisahaRandevuView'; // <-- Dosya konumuna göre yolu kontrol edin
+} from './HalisahaRandevuView';
 import { Navbar } from './components/Navbar';
 import { NotificationsModal } from './components/NotificationsModal';
 import { PinModal } from './components/PinModal';
@@ -32,7 +33,6 @@ import { WelcomeView } from './components/WelcomeView';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ToastProvider, useToast } from './contexts/ToastContext';
 import { db, handleFirestoreError, OperationType } from './firebase';
-import type { Facility } from '../bookingService'; // <-- Dosya konumuna göre yolu kontrol edin
 import type {
   AnnouncementData,
   AppView,
@@ -54,7 +54,7 @@ function KadroKurShell() {
   const [rooms, setRooms] = useState<MatchRoom[]>([]);
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [sponsors, setSponsors] = useState<SponsorItem[]>([]);
-  const [facilities, setFacilities] = useState<Facility[]>([]);
+  const [facilities, setFacilities] = useState<FacilityItem[]>([]);
   const [matchHistory, setMatchHistory] = useState<MatchHistoryItem[]>([]);
   const [generalMessages, setGeneralMessages] = useState<ChatMessage[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
@@ -71,7 +71,6 @@ function KadroKurShell() {
   const currentViewRef = useRef<AppView>('welcome');
   currentViewRef.current = currentView;
 
-  // Public real-time collections
   useEffect(() => {
     const unsubRooms = onSnapshot(
       query(collection(db, 'rooms'), limit(100)),
@@ -117,12 +116,12 @@ function KadroKurShell() {
     );
 
     const unsubFacilities = onSnapshot(
-      query(collection(db, 'facilities'), limit(100)),
+      query(collection(db, 'facilities'), limit(150)),
       (snap) => {
         setFacilities(
           snap.docs.map((d) => ({
             id: d.id,
-            ...(d.data() as Omit<Facility, 'id'>),
+            ...(d.data() as Omit<FacilityItem, 'id'>),
           }))
         );
       },
@@ -166,7 +165,6 @@ function KadroKurShell() {
     };
   }, []);
 
-  // Auth-gated real-time collections (generalChat & user notifications)
   useEffect(() => {
     if (!authReady || !user) {
       setGeneralMessages([]);
@@ -263,7 +261,6 @@ function KadroKurShell() {
     }
   };
 
-  // URL ?room= deep link on first mount
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const roomParam = params.get('room');
