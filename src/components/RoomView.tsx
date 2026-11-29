@@ -12,7 +12,17 @@ import {
   serverTimestamp,
   updateDoc,
 } from 'firebase/firestore';
-import { ArrowLeft, Copy, LogOut, Send, Share2, Trash2 } from 'lucide-react';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  CircleDollarSign,
+  Copy,
+  LogOut,
+  Send,
+  Share2,
+  Trash2,
+  Users,
+} from 'lucide-react';
 import { buildRosterTemplate, FORMATIONS, POS_META } from '../constants/football';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
@@ -48,6 +58,7 @@ export function RoomView({ roomId, onBack, onOpenAuth }: RoomViewProps) {
   const [editStart, setEditStart] = useState('20:00');
   const [editEnd, setEditEnd] = useState('21:00');
   const [countdown, setCountdown] = useState('');
+  const [togglingPaidId, setTogglingPaidId] = useState<string | null>(null);
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -137,7 +148,9 @@ export function RoomView({ roomId, onBack, onOpenAuth }: RoomViewProps) {
     return Object.values(tpl.slots)
       .map((base) => {
         const saved = raw[base.id];
-        return saved ? { ...base, ...saved, id: base.id, team: base.team, pos: base.pos } : base;
+        return saved
+          ? { ...base, ...saved, id: base.id, team: base.team, pos: base.pos }
+          : base;
       })
       .sort((a, b) => a.order - b.order);
   }, [room]);
@@ -169,33 +182,34 @@ export function RoomView({ roomId, onBack, onOpenAuth }: RoomViewProps) {
   }
 
   const canManageRoom = Boolean(user && isVerified && (isAdmin || room.ownerUid === user.uid));
-  const fieldOccupied = normalizedSlots.filter(
-    (s) => s.team !== 'bench' && s.status === 'occupied' && s.name
-  ).length;
+  const fieldSlots = normalizedSlots.filter((s) => s.team !== 'bench');
+  const fieldOccupied = fieldSlots.filter((s) => s.status === 'occupied' && s.name).length;
   const benchSlots = normalizedSlots.filter((s) => s.team === 'bench');
   const benchOccupied = benchSlots.filter((s) => s.status === 'occupied' && s.name).length;
   const occupiedAll = normalizedSlots.filter((s) => s.status === 'occupied' && s.name);
-  const mySlot = user ? normalizedSlots.find((s) => s.status === 'occupied' && s.uid === user.uid) : undefined;
-  const feePerPerson = room.capacity > 0 ? Math.round((room.pitchPrice || 0) / room.capacity) : 0;
+  const mySlot = user
+    ? normalizedSlots.find((s) => s.status === 'occupied' && s.uid === user.uid)
+    : undefined;
+
+  const totalPitchPrice = Number(room.pitchPrice || 0);
+  const capacityFeePerPerson =
+    room.capacity > 0 ? Math.ceil(totalPitchPrice / room.capacity) : 0;
+  const currentSplitFeePerPerson =
+    occupiedAll.length > 0 ? Math.ceil(totalPitchPrice / occupiedAll.length) : capacityFeePerPerson;
+  const paidCount = occupiedAll.filter((s) => Boolean(s.paid)).length;
 
   const computeOccupiedCount = (map: Record<string, RosterSlot>) =>
-    Object.values(map).filter((s) => s && s.team !== 'bench' && s.status === 'occupied' && s.name).length;
+    Object.values(map).filter(
+      (s) => s && s.team !== 'bench' && s.status === 'occupied' && s.name
+    ).length;
 
-  const joinEmptySlot = async (slotId: string) => {
-    if (!user || !isVerified) {
-      showToast('Kadroya katılmak için doğrulanmış hesapla giriş yapmalısınız.', 'warn');
-      onOpenAuth();
-      return;
-    }
-    const targetMeta = normalizedSlots.find((s) => s.id === slotId);
-    if (!targetMeta) return;
-
+  const buildPlayerObj = (targetMeta: RosterSlot, uid: string): RosterSlot => {
     const card = profile?.savedCard;
-    const playerObj: RosterSlot = {
+    return {
       ...targetMeta,
       status: 'occupied',
-      uid: user.uid,
-      name: (card?.name || profile?.name || 'Oyuncu').slice(0, 35),
+      uid,
+      name: (card?.name || profile?.name || user?.displayName || 'Oyuncu').slice(0, 35),
       jersey: Number(card?.jersey) || targetMeta.order || 10,
       ovr: Number(card?.ovr) || 78,
       pac: Number(card?.pac) || 78,
@@ -209,31 +223,118 @@ export function RoomView({ roomId, onBack, onOpenAuth }: RoomViewProps) {
       paid: false,
       joinedAt: Date.now(),
     };
+  };
+
+  /**
+   * Sahadaki bir slot boşaldığında kulübedeki ilk oyuncuyu otomatik sahaya alır.
+   */
+  const promoteFirstBenchPlayerIfNeeded = (
+    map: Record<string, RosterSlot>,
+    tplSlots: Record<string, RosterSlot>,
+    freedSlotMeta: RosterSlot
+  ): { promotedName: string | null } => {
+    if (freedSlotMeta.team === 'bench') {
+      return { promotedName: null };
+    }
+
+    const occupiedBench = Object.values(tplSlots)
+      .filter((b) => b.team === 'bench')
+      .map((b) => map[b.id])
+      .filter((s): s is RosterSlot => Boolean(s && s.status === 'occupied' && s.name))
+      .sort((a, b) => (a.joinedAt || a.order) - (b.joinedAt || b.order));
+
+    if (!occupiedBench.length) {
+      return { promotedName: null };
+    }
+
+    const firstBench = occupiedBench[0];
+    map[freedSlotMeta.id] = {
+      ...firstBench,
+      id: freedSlotMeta.id,
+      team: freedSlotMeta.team,
+      pos: freedSlotMeta.pos,
+      order: freedSlotMeta.order,
+    };
+
+    const benchMeta = tplSlots[firstBench.id];
+    map[firstBench.id] = {
+      ...benchMeta,
+      status: 'empty',
+      uid: null,
+      name: '',
+      photoData: '',
+      paid: false,
+    };
+
+    return { promotedName: firstBench.name };
+  };
+
+  const joinEmptySlot = async (slotId: string) => {
+    if (!user || !isVerified) {
+      showToast('Kadroya katılmak için doğrulanmış hesapla giriş yapmalısınız.', 'warn');
+      onOpenAuth();
+      return;
+    }
+    const targetMeta = normalizedSlots.find((s) => s.id === slotId);
+    if (!targetMeta) return;
 
     try {
+      let joinedAsBench = false;
       await runTransaction(db, async (tx) => {
         const roomRef = doc(db, 'rooms', roomId);
         const snap = await tx.get(roomRef);
         if (!snap.exists()) throw new Error('Oda bulunamadı.');
         const cur = snap.data() as MatchRoom;
+        const tplSlots = buildRosterTemplate(cur.capacity || 14, cur.formation).slots;
         const map = { ...(cur.roster || {}) };
-        if (map[slotId]?.status === 'occupied' && map[slotId]?.name) {
-          throw new Error('Bu mevki başka bir oyuncu tarafından alındı.');
-        }
+
         const duplicate = Object.values(map).some(
           (s) => s && s.status === 'occupied' && s.uid === user.uid
         );
         if (duplicate) {
           throw new Error('Bu odanın kadrosunda zaten yeriniz bulunuyor.');
         }
-        map[slotId] = playerObj;
+
+        const currentFieldCount = Object.values(tplSlots)
+          .filter((s) => s.team !== 'bench')
+          .filter((s) => map[s.id]?.status === 'occupied' && map[s.id]?.name).length;
+
+        const fieldFull = currentFieldCount >= (cur.capacity || 14);
+        let chosenMeta = tplSlots[slotId] || targetMeta;
+
+        if (fieldFull && chosenMeta.team !== 'bench') {
+          const freeBenchMeta = Object.values(tplSlots)
+            .filter((s) => s.team === 'bench')
+            .sort((a, b) => a.order - b.order)
+            .find((b) => !(map[b.id]?.status === 'occupied' && map[b.id]?.name));
+
+          if (!freeBenchMeta) {
+            throw new Error('Asıl kadro ve yedek kulübesi tamamen dolu.');
+          }
+          chosenMeta = freeBenchMeta;
+          joinedAsBench = true;
+        } else if (chosenMeta.team === 'bench') {
+          joinedAsBench = true;
+        }
+
+        if (map[chosenMeta.id]?.status === 'occupied' && map[chosenMeta.id]?.name) {
+          throw new Error('Bu yuva başka bir oyuncu tarafından alındı.');
+        }
+
+        map[chosenMeta.id] = buildPlayerObj(chosenMeta, user.uid);
         tx.update(roomRef, {
           roster: map,
           occupiedCount: computeOccupiedCount(map),
           updatedAt: serverTimestamp(),
         });
       });
-      showToast('Kadroya başarıyla katıldınız!', 'success');
+
+      showToast(
+        joinedAsBench
+          ? 'Asıl kadro dolu; yedek listesine alındınız. Yer açılınca otomatik terfi edeceksiniz!'
+          : 'Kadroya başarıyla katıldınız!',
+        'success'
+      );
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Katılım başarısız.', 'warn');
     }
@@ -242,29 +343,43 @@ export function RoomView({ roomId, onBack, onOpenAuth }: RoomViewProps) {
   const leaveMySlot = async () => {
     if (!user || !mySlot) return;
     try {
+      let promotedPlayer: string | null = null;
       await runTransaction(db, async (tx) => {
         const roomRef = doc(db, 'rooms', roomId);
         const snap = await tx.get(roomRef);
         if (!snap.exists()) return;
         const cur = snap.data() as MatchRoom;
+        const tplSlots = buildRosterTemplate(cur.capacity || 14, cur.formation).slots;
         const map = { ...(cur.roster || {}) };
         const existingSlot = map[mySlot.id];
         if (!existingSlot || existingSlot.uid !== user.uid) return;
+
+        const baseMeta = tplSlots[mySlot.id] || mySlot;
         map[mySlot.id] = {
-          ...mySlot,
+          ...baseMeta,
           status: 'empty',
           uid: null,
           name: '',
           photoData: '',
           paid: false,
         };
+
+        const promo = promoteFirstBenchPlayerIfNeeded(map, tplSlots, baseMeta);
+        promotedPlayer = promo.promotedName;
+
         tx.update(roomRef, {
           roster: map,
           occupiedCount: computeOccupiedCount(map),
           updatedAt: serverTimestamp(),
         });
       });
-      showToast('Kadrodan ayrıldınız.', 'info');
+
+      showToast(
+        promotedPlayer
+          ? `Kadrodan ayrıldınız. Yedekten ${promotedPlayer} otomatik asıl kadroya geçti!`
+          : 'Kadrodan ayrıldınız.',
+        'info'
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `rooms/${roomId}`);
     }
@@ -301,7 +416,13 @@ export function RoomView({ roomId, onBack, onOpenAuth }: RoomViewProps) {
 
         map[sourceId] =
           dstVal.status === 'occupied'
-            ? { ...dstVal, id: srcMeta.id, team: srcMeta.team, pos: srcMeta.pos, order: srcMeta.order }
+            ? {
+                ...dstVal,
+                id: srcMeta.id,
+                team: srcMeta.team,
+                pos: srcMeta.pos,
+                order: srcMeta.order,
+              }
             : { ...srcMeta, status: 'empty', uid: null, name: '', photoData: '', paid: false };
 
         map[targetId] = {
@@ -363,6 +484,52 @@ export function RoomView({ roomId, onBack, onOpenAuth }: RoomViewProps) {
     }
   };
 
+  const handleTogglePaid = async (targetSlot: RosterSlot) => {
+    if (!user || !isVerified) {
+      showToast('Ödeme güncellemek için giriş yapmalısınız.', 'warn');
+      onOpenAuth();
+      return;
+    }
+    const canToggleThis = canManageRoom || targetSlot.uid === user.uid;
+    if (!canToggleThis) {
+      showToast('Yalnızca oda yöneticisi veya ilgili oyuncu ödeme durumunu değiştirebilir.', 'warn');
+      return;
+    }
+
+    setTogglingPaidId(targetSlot.id);
+    try {
+      let nextPaidState = !Boolean(targetSlot.paid);
+      await runTransaction(db, async (tx) => {
+        const roomRef = doc(db, 'rooms', roomId);
+        const snap = await tx.get(roomRef);
+        if (!snap.exists()) return;
+        const cur = snap.data() as MatchRoom;
+        const map = { ...(cur.roster || {}) };
+        const existing = map[targetSlot.id];
+        if (!existing || existing.status !== 'occupied') return;
+        nextPaidState = !Boolean(existing.paid);
+        map[targetSlot.id] = {
+          ...existing,
+          paid: nextPaidState,
+        };
+        tx.update(roomRef, {
+          roster: map,
+          updatedAt: serverTimestamp(),
+        });
+      });
+      showToast(
+        nextPaidState
+          ? `${targetSlot.name} için ödeme "Ödendi" işaretlendi.`
+          : `${targetSlot.name} için ödeme "Bekliyor" olarak güncellendi.`,
+        'success'
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `rooms/${roomId}`);
+    } finally {
+      setTogglingPaidId(null);
+    }
+  };
+
   const handleSaveModalPlayer = async (targetSlotId: string, updated: RosterSlot) => {
     try {
       await runTransaction(db, async (tx) => {
@@ -387,29 +554,41 @@ export function RoomView({ roomId, onBack, onOpenAuth }: RoomViewProps) {
     const base = normalizedSlots.find((s) => s.id === slotId);
     if (!base) return;
     try {
+      let promotedPlayer: string | null = null;
       await runTransaction(db, async (tx) => {
         const roomRef = doc(db, 'rooms', roomId);
         const snap = await tx.get(roomRef);
         if (!snap.exists()) return;
         const cur = snap.data() as MatchRoom;
-        const map = {
-          ...(cur.roster || {}),
-          [slotId]: {
-            ...base,
-            status: 'empty' as const,
-            uid: null,
-            name: '',
-            photoData: '',
-            paid: false,
-          },
+        const tplSlots = buildRosterTemplate(cur.capacity || 14, cur.formation).slots;
+        const map = { ...(cur.roster || {}) };
+        const baseMeta = tplSlots[slotId] || base;
+
+        map[slotId] = {
+          ...baseMeta,
+          status: 'empty' as const,
+          uid: null,
+          name: '',
+          photoData: '',
+          paid: false,
         };
+
+        const promo = promoteFirstBenchPlayerIfNeeded(map, tplSlots, baseMeta);
+        promotedPlayer = promo.promotedName;
+
         tx.update(roomRef, {
           roster: map,
           occupiedCount: computeOccupiedCount(map),
           updatedAt: serverTimestamp(),
         });
       });
-      showToast('Oyuncu kadrodan çıkarıldı.', 'info');
+
+      showToast(
+        promotedPlayer
+          ? `Oyuncu çıkarıldı; yedekten ${promotedPlayer} asıl kadroya alındı.`
+          : 'Oyuncu kadrodan çıkarıldı.',
+        'info'
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `rooms/${roomId}`);
     }
@@ -580,11 +759,47 @@ export function RoomView({ roomId, onBack, onOpenAuth }: RoomViewProps) {
     showToast('Oda davet linki kopyalandı.', 'success');
   };
 
-  const copyWhatsApp = async () => {
+  const buildWhatsAppShareText = () => {
     const url = `${window.location.origin}/?room=${encodeURIComponent(room.id)}`;
-    const text = `⚽ ${room.title}\n🏟️ ${room.pitchName} (${room.matchDate} ${room.startTime})\n🔗 ${url}\n🏷️ Oda Kodu: ${room.id}`;
+    const missingCount = Math.max(0, (room.capacity || 14) - fieldOccupied);
+    const homeNames = normalizedSlots
+      .filter((s) => s.team === 'home' && s.status === 'occupied' && s.name)
+      .map((s) => `#${s.jersey} ${s.name} (${s.pos})`)
+      .join(', ');
+    const awayNames = normalizedSlots
+      .filter((s) => s.team === 'away' && s.status === 'occupied' && s.name)
+      .map((s) => `#${s.jersey} ${s.name} (${s.pos})`)
+      .join(', ');
+    const benchNames = benchSlots
+      .filter((s) => s.status === 'occupied' && s.name)
+      .map((s, idx) => `Y${idx + 1}: ${s.name}`)
+      .join(', ');
+
+    return [
+      `⚽ *${room.title}* (#${room.id})`,
+      `🏟️ *Saha:* ${room.pitchName} (${room.district || ''}/${room.region || ''})`,
+      `📅 *Tarih & Saat:* ${room.matchDate} · ${room.startTime}-${room.endTime}`,
+      `👥 *Kadro:* ${fieldOccupied}/${room.capacity} dolu${
+        missingCount > 0 ? ` (${missingCount} kişi eksik!)` : ' (Tam kadro!)'
+      }`,
+      totalPitchPrice > 0
+        ? `💸 *Ücret:* Kişi başı ~${capacityFeePerPerson} ₺ (Toplam ${totalPitchPrice} ₺)`
+        : '',
+      homeNames ? `🟢 *${room.homeTeam}:* ${homeNames}` : '',
+      awayNames ? `🔴 *${room.awayTeam}:* ${awayNames}` : '',
+      benchNames ? `🪑 *Yedek Sırası:* ${benchNames}` : '',
+      `🔗 *Katıl / Kadro:* ${url}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+  };
+
+  const handleWhatsAppShare = async () => {
+    const text = buildWhatsAppShareText();
     await navigator.clipboard?.writeText(text).catch(() => {});
-    showToast('WhatsApp davet metni kopyalandı.', 'success');
+    const waUrl = `https://wa.me/?text=${encodeURIComponent(text)}`;
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
+    showToast('WhatsApp paylaşım kartı hazırlandı ve kopyalandı.', 'success');
   };
 
   return (
@@ -607,6 +822,14 @@ export function RoomView({ roomId, onBack, onOpenAuth }: RoomViewProps) {
             <span className="font-mono-num text-white font-bold">
               {fieldOccupied}/{room.capacity} Dolu
             </span>
+            {benchOccupied > 0 && (
+              <>
+                <span>·</span>
+                <span className="font-mono-num text-amber-300 font-bold">
+                  {benchOccupied} Yedek Sırada
+                </span>
+              </>
+            )}
           </div>
           <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white truncate">
             {room.title}
@@ -616,7 +839,9 @@ export function RoomView({ roomId, onBack, onOpenAuth }: RoomViewProps) {
             {room.startTime}-{room.endTime}
           </p>
           {room.description && <p className="text-xs text-slate-400">{room.description}</p>}
-          {countdown && <p className="font-mono-num text-xs font-bold text-amber-300 pt-1">{countdown}</p>}
+          {countdown && (
+            <p className="font-mono-num text-xs font-bold text-amber-300 pt-1">{countdown}</p>
+          )}
         </div>
 
         <div className="flex flex-wrap gap-2">
@@ -630,10 +855,10 @@ export function RoomView({ roomId, onBack, onOpenAuth }: RoomViewProps) {
           </button>
           <button
             type="button"
-            onClick={copyWhatsApp}
+            onClick={handleWhatsAppShare}
             className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold"
           >
-            WhatsApp Paylaş
+            WhatsApp Kartı Paylaş
           </button>
           {mySlot && (
             <button
@@ -713,42 +938,48 @@ export function RoomView({ roomId, onBack, onOpenAuth }: RoomViewProps) {
               </div>
             </div>
 
-            {/* Bench / Substitutes */}
+            {/* Bench / Waitlist */}
             <div className="rounded-2xl border border-white/10 bg-[#090D16]/75 p-4 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h4 className="text-sm font-extrabold text-amber-300">
-                    Yedek Kulübesi ve Oyuncu Değişikliği
+                  <h4 className="text-sm font-extrabold text-amber-300 flex items-center gap-1.5">
+                    <Users className="w-4 h-4" />
+                    Yedek Kulübesi &amp; Otomatik Terfi Sırası
                   </h4>
                   <p className="text-xs text-slate-400">
-                    Yedek oyuncuları sahadaki oyuncularla sürükleyip değiştirin.
+                    Kadro dolduğunda sıraya giren yedekler, asıl kadrodan biri çıktığında sırayla
+                    otomatik sahaya geçer.
                   </p>
                 </div>
                 <span className="font-mono-num text-xs font-bold text-amber-200">
-                  {benchOccupied} / {benchSlots.length}
+                  {benchOccupied} / {benchSlots.length} Yedek
                 </span>
               </div>
               <div className="flex flex-wrap gap-3 justify-center sm:justify-start">
-                {benchSlots.map((slot) => (
-                  <FcCard
-                    key={slot.id}
-                    slot={slot}
-                    canDrag={
-                      slot.status === 'occupied' &&
-                      Boolean(user && (canManageRoom || slot.uid === user.uid))
-                    }
-                    isSwapSelected={swapSourceId === slot.id}
-                    onClick={() => handleSlotClick(slot)}
-                    onDragStart={(e) => {
-                      setDragSourceId(slot.id);
-                      e.dataTransfer.setData('text/plain', slot.id);
-                    }}
-                    onDropSlot={(e) => {
-                      const src = e.dataTransfer.getData('text/plain') || dragSourceId;
-                      setDragSourceId(null);
-                      if (src && src !== slot.id) executeSwapTransaction(src, slot.id);
-                    }}
-                  />
+                {benchSlots.map((slot, index) => (
+                  <div key={slot.id} className="space-y-1 text-center">
+                    <span className="inline-block text-[10px] font-extrabold px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-400/30">
+                      Yedek #{index + 1}
+                    </span>
+                    <FcCard
+                      slot={slot}
+                      canDrag={
+                        slot.status === 'occupied' &&
+                        Boolean(user && (canManageRoom || slot.uid === user.uid))
+                      }
+                      isSwapSelected={swapSourceId === slot.id}
+                      onClick={() => handleSlotClick(slot)}
+                      onDragStart={(e) => {
+                        setDragSourceId(slot.id);
+                        e.dataTransfer.setData('text/plain', slot.id);
+                      }}
+                      onDropSlot={(e) => {
+                        const src = e.dataTransfer.getData('text/plain') || dragSourceId;
+                        setDragSourceId(null);
+                        if (src && src !== slot.id) executeSwapTransaction(src, slot.id);
+                      }}
+                    />
+                  </div>
                 ))}
               </div>
             </div>
@@ -805,7 +1036,9 @@ export function RoomView({ roomId, onBack, onOpenAuth }: RoomViewProps) {
                   <label className="block text-xs font-bold text-sky-300">Kadro Kapasitesi</label>
                   <select
                     value={editCapacity}
-                    onChange={(e) => setEditCapacity(Number(e.target.value) as 10 | 12 | 14 | 16)}
+                    onChange={(e) =>
+                      setEditCapacity(Number(e.target.value) as 10 | 12 | 14 | 16)
+                    }
                     className="w-full px-3 py-2 rounded-xl bg-[#090D16] border border-white/15 text-xs text-white"
                   >
                     <option value={10}>10 Kişi (5v5)</option>
@@ -889,15 +1122,30 @@ export function RoomView({ roomId, onBack, onOpenAuth }: RoomViewProps) {
           )}
         </div>
 
-        {/* Right: Player List + Payment Info + In-Room Live Chat */}
+        {/* Right: Split Fee + Player List + Payment Info + In-Room Live Chat */}
         <div className="xl:col-span-4 space-y-4">
           <div className="glass-panel rounded-3xl p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-extrabold text-white">Maç Bilgisi ve Oyuncu Listesi</h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-extrabold text-white flex items-center gap-1.5">
+                <CircleDollarSign className="w-4 h-4 text-emerald-400" />
+                Kişi Başı Ücret &amp; Kadro Ödemesi
+              </h3>
               <span className="font-mono-num text-xs font-extrabold text-emerald-300">
-                {feePerPerson} ₺ / kişi
+                {capacityFeePerPerson} ₺ / kişi
               </span>
             </div>
+
+            {totalPitchPrice > 0 && (
+              <div className="rounded-xl border border-emerald-400/20 bg-emerald-500/10 px-3 py-2 flex items-center justify-between text-[11px] text-emerald-100">
+                <span>
+                  Mevcut {occupiedAll.length} kişiye bölünürse:{' '}
+                  <strong className="font-mono-num">{currentSplitFeePerPerson} ₺</strong>
+                </span>
+                <span className="font-mono-num font-bold">
+                  {paidCount}/{occupiedAll.length} Ödedi
+                </span>
+              </div>
+            )}
 
             <div className="rounded-xl border border-white/10 bg-[#090D16]/75 p-3 flex items-center justify-between gap-2 text-xs">
               <div className="min-w-0">
@@ -923,7 +1171,7 @@ export function RoomView({ roomId, onBack, onOpenAuth }: RoomViewProps) {
               )}
             </div>
 
-            <div className="max-h-60 overflow-y-auto space-y-1.5 pr-1">
+            <div className="max-h-64 overflow-y-auto space-y-1.5 pr-1">
               {occupiedAll.length === 0 ? (
                 <p className="text-xs text-slate-500 text-center py-4">
                   Henüz kadroya katılan oyuncu yok.
@@ -932,6 +1180,7 @@ export function RoomView({ roomId, onBack, onOpenAuth }: RoomViewProps) {
                 occupiedAll.map((s) => {
                   const tLabel =
                     s.team === 'home' ? room.homeTeam : s.team === 'away' ? room.awayTeam : 'Yedek';
+                  const canToggleRow = Boolean(user && (canManageRoom || s.uid === user.uid));
                   return (
                     <div
                       key={s.id}
@@ -945,13 +1194,31 @@ export function RoomView({ roomId, onBack, onOpenAuth }: RoomViewProps) {
                           {tLabel} · {POS_META[s.pos]?.name || s.pos} · {s.ovr} GEN
                         </div>
                       </div>
-                      <span
-                        className={`text-[10px] font-extrabold ${
-                          s.paid ? 'text-emerald-300' : 'text-amber-300'
-                        }`}
-                      >
-                        {s.paid ? 'ÖDENDİ' : 'BEKLİYOR'}
-                      </span>
+
+                      {canToggleRow ? (
+                        <button
+                          type="button"
+                          disabled={togglingPaidId === s.id}
+                          onClick={() => handleTogglePaid(s)}
+                          title="Ödeme durumunu değiştir"
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-extrabold border transition shrink-0 ${
+                            s.paid
+                              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40 hover:bg-emerald-500/30'
+                              : 'bg-amber-500/15 text-amber-300 border-amber-400/35 hover:bg-amber-500/25'
+                          }`}
+                        >
+                          <CheckCircle2 className="w-3 h-3" />
+                          {s.paid ? 'ÖDENDİ' : 'ÖDENDİ YAP'}
+                        </button>
+                      ) : (
+                        <span
+                          className={`text-[10px] font-extrabold shrink-0 ${
+                            s.paid ? 'text-emerald-300' : 'text-amber-300'
+                          }`}
+                        >
+                          {s.paid ? 'ÖDENDİ' : 'BEKLİYOR'}
+                        </span>
+                      )}
                     </div>
                   );
                 })
