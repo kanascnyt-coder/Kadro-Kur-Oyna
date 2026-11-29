@@ -85,20 +85,17 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'explore' | 'my_bookings' | 'owner_panel'>('explore');
 
-  // Kullanıcı rolü ve platform abonelik ayarları
   const [accountType, setAccountType] = useState<'player' | 'facility_owner'>('player');
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [paidBillingActive, setPaidBillingActive] = useState(false);
   const [defaultMonthlyFee, setDefaultMonthlyFee] = useState(1500);
   const [defaultTrialDays, setDefaultTrialDays] = useState(14);
 
-  // Canlı tesis ve randevu verileri
   const [liveFacilities, setLiveFacilities] = useState<FacilityItem[]>(propFacilities);
   const [myBookings, setMyBookings] = useState<BookingItem[]>([]);
   const [ownerBookings, setOwnerBookings] = useState<BookingItem[]>([]);
   const [selectedFacilitySlots, setSelectedFacilitySlots] = useState<BookingItem[]>([]);
 
-  // Filtreler & Randevu Formu
   const [cityFilter, setCityFilter] = useState('');
   const [selectedFacility, setSelectedFacility] = useState<FacilityItem | null>(null);
   const [bookingDate, setBookingDate] = useState<string>(() =>
@@ -112,7 +109,6 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     null
   );
 
-  // İşletme Sahibi Saha Ekleme / Düzenleme Formu
   const [editingFacilityId, setEditingFacilityId] = useState<string | null>(null);
   const [facName, setFacName] = useState('');
   const [facCity, setFacCity] = useState('İstanbul');
@@ -125,7 +121,6 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   const [facFormat, setFacFormat] = useState('7v7');
   const [savingFacility, setSavingFacility] = useState(false);
 
-  // 1. Platform abonelik kurallarını dinle
   useEffect(() => {
     const unsub = onSnapshot(
       doc(db, 'platformSettings', 'billing'),
@@ -146,7 +141,6 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     return () => unsub();
   }, []);
 
-  // 2. Kullanıcının rolünü dinle (facility_owner / player / admin)
   useEffect(() => {
     if (!currentUser?.uid) {
       setAccountType('player');
@@ -181,7 +175,6 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     return () => unsub();
   }, [currentUser?.uid]);
 
-  // 3. Tesisleri canlı dinle
   useEffect(() => {
     const unsub = onSnapshot(
       query(collection(db, 'facilities'), limit(150)),
@@ -199,7 +192,6 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     return () => unsub();
   }, [propFacilities]);
 
-  // 4. Giriş yapan kullanıcının kendi randevularını dinle
   useEffect(() => {
     if (!currentUser?.uid) {
       setMyBookings([]);
@@ -226,7 +218,6 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     return () => unsub();
   }, [currentUser?.uid]);
 
-  // 5. İşletme sahibine gelen randevuları dinle
   useEffect(() => {
     if (!currentUser?.uid || (accountType !== 'facility_owner' && !isSuperAdmin)) {
       setOwnerBookings([]);
@@ -253,7 +244,6 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     return () => unsub();
   }, [currentUser?.uid, accountType, isSuperAdmin]);
 
-  // 6. Seçili tesis + tarihteki dolu saatleri dinle
   useEffect(() => {
     if (!selectedFacility?.id || !bookingDate) {
       setSelectedFacilitySlots([]);
@@ -281,7 +271,6 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     return () => unsub();
   }, [selectedFacility?.id, bookingDate]);
 
-  // Abonman kilidi hesaplama fonksiyonu
   const isFacilitySubscriptionLocked = (facility: FacilityItem): boolean => {
     const status = facility.subscription?.status || 'trial_free';
     if (status === 'suspended') return true;
@@ -360,7 +349,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
 
     setSubmittingBooking(true);
     try {
-      const bookingData = {
+      await addDoc(collection(db, 'bookings'), {
         facilityId: selectedFacility.id,
         facilityName: selectedFacility.name,
         managerUid: selectedFacility.managerUid || '',
@@ -375,9 +364,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
         status: 'pending' as const,
         note: bookingNote.trim(),
         createdAt: serverTimestamp(),
-      };
-
-      await addDoc(collection(db, 'bookings'), bookingData);
+      });
 
       setFeedbackMsg({
         type: 'ok',
@@ -534,7 +521,6 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
 
   return (
     <div className="space-y-6 text-slate-100">
-      {/* Üst Başlık ve Sekmeler */}
       <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5">
         <div>
           <h1 className="text-2xl font-bold text-white">Halı Saha Randevu & İşletme Merkezi</h1>
@@ -600,7 +586,6 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
         </div>
       )}
 
-      {/* SEKME 1: SAHALAR VE RANDEVU ALMA */}
       {activeTab === 'explore' && (
         <div className="grid gap-6 lg:grid-cols-12">
           <div className="space-y-4 lg:col-span-7">
@@ -634,7 +619,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div>
                           <div className="flex items-center gap-2">
-                            <h3 className="text-lg font-bold text-white">{selectedFacility.name}</h3>
+                            <h3 className="text-lg font-bold text-white">{fac.name}</h3>
                             <span className="rounded-md bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
                               {fac.pitchFormat || '7v7'}
                             </span>
@@ -668,7 +653,6 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
             )}
           </div>
 
-          {/* Sağ Kolon: Randevu Oluşturma */}
           <div className="lg:col-span-5">
             <div className="sticky top-20 rounded-2xl border border-white/10 bg-[#0D1520]/95 p-5">
               {!selectedFacility ? (
@@ -690,8 +674,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                     <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
                       Seçili Saha
                     </span>
-                    <h3 className="text-lg font
-<h3 className="text-lg font-bold text-white">{selectedFacility.name}</h3>
+                    <h3 className="text-lg font-bold text-white">{selectedFacility.name}</h3>
                     <p className="text-xs text-slate-400">
                       {selectedFacility.city} / {selectedFacility.district} ·{' '}
                       {selectedFacility.hourlyPrice} TL / Saat
