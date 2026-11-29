@@ -9,6 +9,7 @@ import {
   query,
   where,
 } from 'firebase/firestore';
+import { AnaSayfaView } from '../AnaSayfaView';
 import { AboutView } from './components/AboutView';
 import { AdminView } from './components/AdminView';
 import { AuthModal } from './components/AuthModal';
@@ -29,7 +30,6 @@ import { PitchBackdrop } from './components/PitchBackdrop';
 import { RoomView } from './components/RoomView';
 import { StudioView } from './components/StudioView';
 import { TournamentsView } from './components/TournamentsView';
-import { WelcomeView } from './components/WelcomeView';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ToastProvider, useToast } from './contexts/ToastContext';
 import { db, handleFirestoreError, OperationType } from './firebase';
@@ -46,7 +46,7 @@ import type {
 import { extractRoomCode, getPinUnlockMap } from './utils/helpers';
 
 function KadroKurShell() {
-  const { user, authReady, isAdmin } = useAuth();
+  const { user, authReady, isAdmin, logout } = useAuth();
   const { showToast } = useToast();
 
   const [currentView, setCurrentView] = useState<AppView>('welcome');
@@ -300,6 +300,36 @@ function KadroKurShell() {
     setCreateRoomOpen(true);
   };
 
+  const handleAnaSayfaSection = (
+    section:
+      | 'home'
+      | 'rooms'
+      | 'booking'
+      | 'tournaments'
+      | 'cards'
+      | 'chat'
+      | 'owner_panel'
+      | 'admin_panel'
+      | 'profile'
+  ) => {
+    if (section === 'home') {
+      navigate('welcome');
+    } else if (section === 'rooms') {
+      navigate('discover');
+    } else if (section === 'cards') {
+      navigate('studio');
+    } else if (section === 'owner_panel') {
+      navigate('booking');
+    } else if (section === 'admin_panel') {
+      navigate('admin');
+    } else if (section === 'profile') {
+      if (!user) setAuthModalOpen(true);
+      else navigate('welcome');
+    } else {
+      navigate(section);
+    }
+  };
+
   const unreadNotificationsCount = notifications.filter((n) => !n.read).length;
 
   return (
@@ -318,13 +348,29 @@ function KadroKurShell() {
 
       <main className="relative z-10 flex-1 w-full">
         {currentView === 'welcome' && (
-          <WelcomeView
-            rooms={rooms}
-            tournamentCount={tournaments.length}
-            onNavigate={navigate}
-            onOpenAuth={() => setAuthModalOpen(true)}
-            onOpenCreateRoom={handleOpenCreateRoom}
-            onOpenRoom={openRoom}
+          <AnaSayfaView
+            currentUser={
+              user
+                ? {
+                    uid: user.uid,
+                    displayName: user.displayName,
+                    email: user.email,
+                    photoURL: user.photoURL,
+                    isAdmin,
+                  }
+                : null
+            }
+            activeSection="home"
+            onNavigateSection={handleAnaSayfaSection}
+            onRequireAuth={() => setAuthModalOpen(true)}
+            onLogout={async () => {
+              if (logout) await logout();
+            }}
+            onJoinRoom={(roomId) => openRoom(roomId)}
+            onRoomCreated={(roomId) => openRoom(roomId)}
+            onSelectFacility={() => navigate('booking')}
+            onJoinTournament={() => navigate('tournaments')}
+            onOpenCardStudio={() => navigate('studio')}
           />
         )}
 
