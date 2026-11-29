@@ -1,676 +1,1142 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { collection, onSnapshot, query, where } from "firebase/firestore";
-import { db } from "./src/firebase";
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  claimSlotHold,
-  confirmSlotBooking,
-  DEFAULT_PAID_BILLING_ACTIVE,
-  fetchUserBookings,
-  HOLD_DURATION_MS,
-  leaveSlotQueue,
-  processExpiredHoldOrTransfer,
-  releaseMyHold,
-  seedSampleFacility,
-  subscribeToBillingConfig,
-  subscribeToDaySlots,
-  type BookingRecord,
-  type Facility,
-  type FacilityField,
-  type PlatformBillingConfig,
-  type SlotState,
-} from "./bookingService";
-import { FacilityOwnerPanel } from "./FacilityOwnerPanel";
+  addDoc,
+  collection,
+  doc,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { db } from './firebase'; // Dosya kökteyse './src/firebase' olarak değiştir
 
 export interface RoomPrefillPayload {
-  bookingId: string;
+  title: string;
   facilityId: string;
   facilityName: string;
-  fieldId: string;
-  fieldName: string;
-  date: string;
-  startTime: string;
-  endTime: string;
-  price: number;
+  cityDistrict?: string;
+  matchDate: string;
+  matchTime: string;
+  format?: string;
+  pricePerHour?: number;
 }
 
-export interface RandevuCurrentUser {
-  uid: string;
-  displayName?: string | null;
-  email?: string | null;
-  role?: string | null;
-  isAdmin?: boolean;
+export interface FacilityItem {
+  id: string;
+  name: string;
+  city: string;
+  district: string;
+  address?: string;
+  phone?: string;
+  hourlyPrice: number;
+  openHour: number;
+  closeHour: number;
+  pitchFormat?: string;
+  features?: string[];
+  managerUid?: string;
+  managerEmail?: string;
+  subscription?: {
+    status?: 'trial_free' | 'active' | 'past_due' | 'suspended' | string;
+    planName?: string;
+    monthlyPrice?: number;
+    paidUntil?: string;
+    lastPaymentAt?: string;
+  };
+}
+
+interface BookingItem {
+  id: string;
+  facilityId: string;
+  facilityName: string;
+  managerUid?: string;
+  userUid: string;
+  userName: string;
+  userEmail?: string;
+  userPhone?: string;
+  date: string;
+  timeSlot: string;
+  durationHours: number;
+  totalPrice: number;
+  status: 'pending' | 'approved' | 'rejected' | 'cancelled';
+  note?: string;
+  createdAtLabel?: string;
 }
 
 interface HalisahaRandevuViewProps {
-  currentUser: RandevuCurrentUser | null;
-  onOpenAuthModal?: () => void;
-  onCreateRoomFromBooking?: (payload: RoomPrefillPayload) => void;
-}
-
-function todayISO(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function formatRemainingMs(ms: number): string {
-  const safe = Math.max(0, ms);
-  const totalSec = Math.floor(safe / 1000);
-  const min = Math.floor(totalSec / 60);
-  const sec = totalSec % 60;
-  return `${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
+  currentUser: {
+    uid: string;
+    displayName?: string | null;
+    email?: string | null;
+    emailVerified?: boolean;
+  } | null;
+  facilities?: FacilityItem[];
+  onOpenCreateRoomWithBooking: (prefill: RoomPrefillPayload) => void;
+  onRequireAuth: () => void;
 }
 
 export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   currentUser,
-  onOpenAuthModal,
-  onCreateRoomFromBooking,
+  facilities: propFacilities = [],
+  onOpenCreateRoomWithBooking,
+  onRequireAuth,
 }) => {
-  const [viewMode, setViewMode] = useState<"player" | "owner">("player");
-  const [facilities, setFacilities] = useState<Facility[]>([]);
-  const [loadingFacilities, setLoadingFacilities] = useState<boolean>(true);
-  const [selectedFacilityId, setSelectedFacilityId] = useState<string>("");
-  const [selectedFieldId, setSelectedFieldId] = useState<string>("");
-  const [selectedDate, setSelectedDate] = useState<string>(todayISO());
-  const [slots, setSlots] = useState<SlotState[]>([]);
-  const [myBookings, setMyBookings] = useState<BookingRecord[]>([]);
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  const [busySlotId, setBusySlotId] = useState<string | null>(null);
-  const [confirmingSlotId, setConfirmingSlotId] = useState<string | null>(null);
-  const [seeding, setSeeding] = useState<boolean>(false);
-  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<'explore' | 'my_bookings' | 'owner_panel'>('explore');
 
-  const [billingConfig, setBillingConfig] = useState<PlatformBillingConfig>({
-    paidBillingActive: DEFAULT_PAID_BILLING_ACTIVE,
-    promoBannerText:
-      "İlk etap tüm tesis sahipleri için ücretsiz! İleride aylık abonelik sistemine geçilecektir.",
-    defaultMonthlyPriceTry: 1490,
-  });
+  // Kullanıcı rolü ve platform abonelik ayarları
+  const [accountType, setAccountType] = useState<'player' | 'facility_owner'>('player');
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
+  const [paidBillingActive, setPaidBillingActive] = useState(false);
+  const [defaultMonthlyFee, setDefaultMonthlyFee] = useState(1500);
+  const [defaultTrialDays, setDefaultTrialDays] = useState(14);
 
-  // 1 saniyelik geri sayım saati
+  // Canlı tesis ve randevu verileri
+  const [liveFacilities, setLiveFacilities] = useState<FacilityItem[]>(propFacilities);
+  const [myBookings, setMyBookings] = useState<BookingItem[]>([]);
+  const [ownerBookings, setOwnerBookings] = useState<BookingItem[]>([]);
+  const [selectedFacilitySlots, setSelectedFacilitySlots] = useState<BookingItem[]>([]);
+
+  // Filtreler & Randevu Formu
+  const [cityFilter, setCityFilter] = useState('');
+  const [selectedFacility, setSelectedFacility] = useState<FacilityItem | null>(null);
+  const [bookingDate, setBookingDate] = useState<string>(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [selectedSlot, setSelectedSlot] = useState<string>('20:00');
+  const [playerPhone, setPlayerPhone] = useState<string>('');
+  const [bookingNote, setBookingNote] = useState<string>('');
+  const [submittingBooking, setSubmittingBooking] = useState(false);
+  const [feedbackMsg, setFeedbackMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(
+    null
+  );
+
+  // İşletme Sahibi Saha Ekleme / Düzenleme Formu
+  const [editingFacilityId, setEditingFacilityId] = useState<string | null>(null);
+  const [facName, setFacName] = useState('');
+  const [facCity, setFacCity] = useState('İstanbul');
+  const [facDistrict, setFacDistrict] = useState('');
+  const [facAddress, setFacAddress] = useState('');
+  const [facPhone, setFacPhone] = useState('');
+  const [facPrice, setFacPrice] = useState<number>(1400);
+  const [facOpenHour, setFacOpenHour] = useState<number>(9);
+  const [facCloseHour, setFacCloseHour] = useState<number>(24);
+  const [facFormat, setFacFormat] = useState('7v7');
+  const [savingFacility, setSavingFacility] = useState(false);
+
+  // 1. Platform abonelik kurallarını dinle
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  // Platform abonelik ayarını anlık dinle
-  useEffect(() => {
-    const unsub = subscribeToBillingConfig(setBillingConfig);
-    return () => unsub();
-  }, []);
-
-  // Aktif tesisleri Firestore'dan anlık dinle
-  useEffect(() => {
-    setLoadingFacilities(true);
-    const q = query(collection(db, "facilities"), where("isActive", "==", true));
     const unsub = onSnapshot(
-      q,
+      doc(db, 'platformSettings', 'billing'),
       (snap) => {
-        const list: Facility[] = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<Facility, "id">),
-        }));
-        setFacilities(list);
-        setLoadingFacilities(false);
+        if (snap.exists()) {
+          const data = snap.data() as {
+            paidBillingActive?: boolean;
+            monthlyFee?: number;
+            trialDays?: number;
+          };
+          setPaidBillingActive(Boolean(data.paidBillingActive));
+          if (typeof data.monthlyFee === 'number') setDefaultMonthlyFee(data.monthlyFee);
+          if (typeof data.trialDays === 'number') setDefaultTrialDays(data.trialDays);
+        }
       },
-      (err) => {
-        setStatusBanner(`Tesisler yüklenemedi: ${err.message}`);
-        setLoadingFacilities(false);
-      }
+      () => {}
     );
     return () => unsub();
   }, []);
 
-  const selectedFacility = useMemo(() => {
-    if (facilities.length === 0) return null;
-    return facilities.find((f) => f.id === selectedFacilityId) || facilities[0];
-  }, [facilities, selectedFacilityId]);
-
+  // 2. Kullanıcının rolünü dinle (facility_owner / player / admin)
   useEffect(() => {
-    if (selectedFacility && selectedFacility.id !== selectedFacilityId) {
-      setSelectedFacilityId(selectedFacility.id);
-    }
-  }, [selectedFacility, selectedFacilityId]);
-
-  const selectedField: FacilityField | null = useMemo(() => {
-    if (!selectedFacility || !Array.isArray(selectedFacility.fields) || selectedFacility.fields.length === 0) {
-      return null;
-    }
-    return (
-      selectedFacility.fields.find((fld) => fld.id === selectedFieldId) ||
-      selectedFacility.fields[0]
-    );
-  }, [selectedFacility, selectedFieldId]);
-
-  useEffect(() => {
-    if (selectedField && selectedField.id !== selectedFieldId) {
-      setSelectedFieldId(selectedField.id);
-    }
-  }, [selectedField, selectedFieldId]);
-
-  // Seçili tesis, saha ve tarih için slotları canlı dinle
-  useEffect(() => {
-    if (!selectedFacility || !selectedField || !selectedDate) {
-      setSlots([]);
+    if (!currentUser?.uid) {
+      setAccountType('player');
+      setIsSuperAdmin(false);
       return;
     }
-    const unsub = subscribeToDaySlots(selectedFacility, selectedField, selectedDate, (nextSlots) => {
-      setSlots(nextSlots);
-    });
+
+    const unsub = onSnapshot(
+      doc(db, 'users', currentUser.uid),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as {
+            accountType?: string;
+            role?: string;
+            isAdmin?: boolean;
+            facilityName?: string;
+            phone?: string;
+          };
+          const isOwner =
+            data.accountType === 'facility_owner' ||
+            data.role === 'facility_owner' ||
+            Boolean(data.facilityName);
+          setAccountType(isOwner ? 'facility_owner' : 'player');
+          setIsSuperAdmin(Boolean(data.isAdmin || data.role === 'admin'));
+          if (data.phone && !playerPhone) setPlayerPhone(data.phone);
+        }
+      },
+      () => {}
+    );
     return () => unsub();
-  }, [selectedFacility, selectedField, selectedDate]);
+  }, [currentUser?.uid]);
 
-  // Süresi dolmuş 4 dakikalık kilitleri otomatik düşür / sıradakine devret
+  // 3. Tesisleri canlı dinle
   useEffect(() => {
-    slots.forEach((slot) => {
-      if (
-        slot.status === "held" &&
-        typeof slot.holdExpiresAtMs === "number" &&
-        slot.holdExpiresAtMs <= nowMs
-      ) {
-        processExpiredHoldOrTransfer(slot.id).catch(() => {});
+    const unsub = onSnapshot(
+      query(collection(db, 'facilities'), limit(150)),
+      (snap) => {
+        const list = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<FacilityItem, 'id'>),
+        }));
+        setLiveFacilities(list);
+      },
+      () => {
+        if (propFacilities.length > 0) setLiveFacilities(propFacilities);
       }
-    });
-  }, [slots, nowMs]);
+    );
+    return () => unsub();
+  }, [propFacilities]);
 
-  // Kullanıcının kendi randevularını getir
-  const refreshMyBookings = async () => {
+  // 4. Giriş yapan kullanıcının kendi randevularını dinle
+  useEffect(() => {
     if (!currentUser?.uid) {
       setMyBookings([]);
       return;
     }
-    try {
-      const list = await fetchUserBookings(currentUser.uid);
-      list.sort((a, b) => `${b.date} ${b.startTime}`.localeCompare(`${a.date} ${a.startTime}`));
-      setMyBookings(list);
-    } catch {
-      // Sessiz geç
-    }
-  };
 
+    const q = query(
+      collection(db, 'bookings'),
+      where('userUid', '==', currentUser.uid),
+      limit(60)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setMyBookings(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<BookingItem, 'id'>),
+          }))
+        );
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [currentUser?.uid]);
+
+  // 5. İşletme sahibine gelen randevuları dinle
   useEffect(() => {
-    refreshMyBookings();
-  }, [currentUser?.uid, slots]);
-
-  const handleSeedSample = async () => {
-    setSeeding(true);
-    setStatusBanner(null);
-    try {
-      await seedSampleFacility("ataturk-spor-kompleksi", currentUser?.uid || null);
-      setSelectedFacilityId("ataturk-spor-kompleksi");
-      setSelectedFieldId("saha-1");
-      setStatusBanner("Atatürk Spor Kompleksi örneği oluşturuldu. Müsait bir saati 4 dakikalığına kilitleyebilirsiniz.");
-    } catch (err) {
-      setStatusBanner(`Örnek tesis eklenemedi: ${err instanceof Error ? err.message : "Bilinmeyen hata"}`);
-    } finally {
-      setSeeding(false);
-    }
-  };
-
-  const handleClaimOrQueue = async (slot: SlotState) => {
-    if (!currentUser) {
-      setStatusBanner("Saat kilitlemek veya sıraya girmek için önce giriş yapmalısınız.");
-      onOpenAuthModal?.();
+    if (!currentUser?.uid || (accountType !== 'facility_owner' && !isSuperAdmin)) {
+      setOwnerBookings([]);
       return;
     }
-    if (!selectedFacility || !selectedField) return;
 
-    setBusySlotId(slot.id);
-    setStatusBanner(null);
-    try {
-      const result = await claimSlotHold({
-        facility: selectedFacility,
-        field: selectedField,
-        date: selectedDate,
-        startTime: slot.startTime,
-        user: {
-          uid: currentUser.uid,
-          displayName: currentUser.displayName || currentUser.email?.split("@")[0] || "Oyuncu",
-        },
-      });
+    const q = query(
+      collection(db, 'bookings'),
+      where('managerUid', '==', currentUser.uid),
+      limit(100)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setOwnerBookings(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<BookingItem, 'id'>),
+          }))
+        );
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [currentUser?.uid, accountType, isSuperAdmin]);
 
-      if (result.outcome === "held") {
-        setStatusBanner(
-          `${slot.startTime} saati 4 dakikalığına size kilitlendi! Süre dolmadan randevuyu onaylayın.`
+  // 6. Seçili tesis + tarihteki dolu saatleri dinle
+  useEffect(() => {
+    if (!selectedFacility?.id || !bookingDate) {
+      setSelectedFacilitySlots([]);
+      return;
+    }
+
+    const q = query(
+      collection(db, 'bookings'),
+      where('facilityId', '==', selectedFacility.id),
+      where('date', '==', bookingDate),
+      limit(40)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setSelectedFacilitySlots(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<BookingItem, 'id'>),
+          }))
         );
-      } else if (result.outcome === "queued") {
-        setStatusBanner(
-          `Şu anda sıradasınız (${result.queuePosition}. sıra). Kilit süresi dolduğunda veya bırakıldığında sıra size gelir.`
-        );
-      } else if (result.outcome === "closed") {
-        setStatusBanner("Bu saat dilimi işletme tarafından kapatılmıştır.");
-      } else {
-        setStatusBanner("Bu saat dilimi için randevu alınmış.");
+      },
+      () => setSelectedFacilitySlots([])
+    );
+    return () => unsub();
+  }, [selectedFacility?.id, bookingDate]);
+
+  // Abonman kilidi hesaplama fonksiyonu
+  const isFacilitySubscriptionLocked = (facility: FacilityItem): boolean => {
+    const status = facility.subscription?.status || 'trial_free';
+    if (status === 'suspended') return true;
+    if (!paidBillingActive) return false;
+    if (status === 'past_due') return true;
+    if (facility.subscription?.paidUntil) {
+      const exp = new Date(facility.subscription.paidUntil).getTime();
+      if (!Number.isNaN(exp) && exp < Date.now()) {
+        return true;
       }
+    }
+    return false;
+  };
+
+  const myFacilities = useMemo(() => {
+    if (!currentUser?.uid) return [];
+    return liveFacilities.filter((f) => f.managerUid === currentUser.uid);
+  }, [liveFacilities, currentUser?.uid]);
+
+  const filteredFacilities = useMemo(() => {
+    const q = cityFilter.trim().toLowerCase();
+    if (!q) return liveFacilities;
+    return liveFacilities.filter(
+      (f) =>
+        (f.name || '').toLowerCase().includes(q) ||
+        (f.city || '').toLowerCase().includes(q) ||
+        (f.district || '').toLowerCase().includes(q)
+    );
+  }, [liveFacilities, cityFilter]);
+
+  const generatedTimeSlots = useMemo(() => {
+    const start = selectedFacility?.openHour ?? 9;
+    const end = selectedFacility?.closeHour ?? 24;
+    const slots: string[] = [];
+    for (let h = start; h < end; h++) {
+      slots.push(`${String(h).padStart(2, '0')}:00`);
+    }
+    return slots;
+  }, [selectedFacility]);
+
+  const bookedHoursSet = useMemo(() => {
+    const set = new Set<string>();
+    selectedFacilitySlots.forEach((b) => {
+      if (b.status === 'pending' || b.status === 'approved') {
+        set.add(b.timeSlot);
+      }
+    });
+    return set;
+  }, [selectedFacilitySlots]);
+
+  const handleCreateBooking = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedbackMsg(null);
+
+    if (!currentUser) {
+      onRequireAuth();
+      return;
+    }
+    if (!selectedFacility) return;
+
+    if (isFacilitySubscriptionLocked(selectedFacility)) {
+      setFeedbackMsg({
+        type: 'err',
+        text: 'Bu tesisin abonman süresi dolduğu için şu an yeni randevu alınamıyor.',
+      });
+      return;
+    }
+
+    if (bookedHoursSet.has(selectedSlot)) {
+      setFeedbackMsg({
+        type: 'err',
+        text: 'Seçtiğiniz saat dilimi dolu, lütfen başka bir saat seçin.',
+      });
+      return;
+    }
+
+    setSubmittingBooking(true);
+    try {
+      const bookingData = {
+        facilityId: selectedFacility.id,
+        facilityName: selectedFacility.name,
+        managerUid: selectedFacility.managerUid || '',
+        userUid: currentUser.uid,
+        userName: currentUser.displayName || currentUser.email || 'Oyuncu',
+        userEmail: currentUser.email || '',
+        userPhone: playerPhone.trim(),
+        date: bookingDate,
+        timeSlot: selectedSlot,
+        durationHours: 1,
+        totalPrice: Number(selectedFacility.hourlyPrice) || 0,
+        status: 'pending' as const,
+        note: bookingNote.trim(),
+        createdAt: serverTimestamp(),
+      };
+
+      await addDoc(collection(db, 'bookings'), bookingData);
+
+      setFeedbackMsg({
+        type: 'ok',
+        text: 'Randevu talebiniz işletmeye iletildi! Hemen maç odası kurup kadronuzu toplayabilirsiniz.',
+      });
+      setBookingNote('');
     } catch (err) {
-      setStatusBanner(`İşlem başarısız: ${err instanceof Error ? err.message : "Bilinmeyen hata"}`);
-    } finally {
-      setBusySlotId(null);
-    }
-  };
-
-  const handleConfirmBooking = async (slot: SlotState) => {
-    if (!currentUser) return;
-    setConfirmingSlotId(slot.id);
-    setStatusBanner(null);
-    try {
-      const res = await confirmSlotBooking({
-        slotId: slot.id,
-        user: {
-          uid: currentUser.uid,
-          displayName: currentUser.displayName || currentUser.email?.split("@")[0] || "Oyuncu",
-          email: currentUser.email,
-        },
+      console.error(err);
+      setFeedbackMsg({
+        type: 'err',
+        text: 'Randevu oluşturulurken hata oluştu. Lütfen tekrar deneyin.',
       });
-      if (res.ok) {
-        setStatusBanner(
-          `${slot.date} ${slot.startTime}-${slot.endTime} randevunuz kesinleşti! Dilerseniz aşağıdan Maç Odası kurabilirsiniz.`
-        );
-        await refreshMyBookings();
-      } else {
-        const reasonMap: Record<string, string> = {
-          HOLD_EXPIRED_OR_NOT_OWNER: "4 dakikalık kilit süreniz doldu veya kilit sizde değil.",
-          ALREADY_BOOKED: "Bu saat az önce başkası tarafından onaylandı.",
-          SLOT_CLOSED: "Bu saat kapatıldı.",
-        };
-        setStatusBanner(reasonMap[res.reason || ""] || "Randevu onaylanamadı.");
-      }
     } finally {
-      setConfirmingSlotId(null);
+      setSubmittingBooking(false);
     }
   };
 
-  const handleReleaseHold = async (slot: SlotState) => {
-    if (!currentUser) return;
-    await releaseMyHold(slot.id, currentUser.uid);
-    setStatusBanner(`${slot.startTime} kilidiniz bırakıldı; varsa sıradaki kişiye devredildi.`);
+  const handleSaveFacility = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser) {
+      onRequireAuth();
+      return;
+    }
+    if (!facName.trim() || !facDistrict.trim()) return;
+
+    setSavingFacility(true);
+    setFeedbackMsg(null);
+    try {
+      const trialEnd = new Date();
+      trialEnd.setDate(trialEnd.getDate() + defaultTrialDays);
+
+      if (editingFacilityId) {
+        await updateDoc(doc(db, 'facilities', editingFacilityId), {
+          name: facName.trim(),
+          city: facCity.trim(),
+          district: facDistrict.trim(),
+          address: facAddress.trim(),
+          phone: facPhone.trim(),
+          hourlyPrice: Number(facPrice) || 0,
+          openHour: Number(facOpenHour) || 9,
+          closeHour: Number(facCloseHour) || 24,
+          pitchFormat: facFormat,
+          updatedAt: serverTimestamp(),
+        });
+        setFeedbackMsg({ type: 'ok', text: 'Tesis bilgileri güncellendi.' });
+      } else {
+        await addDoc(collection(db, 'facilities'), {
+          name: facName.trim(),
+          city: facCity.trim(),
+          district: facDistrict.trim(),
+          address: facAddress.trim(),
+          phone: facPhone.trim(),
+          hourlyPrice: Number(facPrice) || 0,
+          openHour: Number(facOpenHour) || 9,
+          closeHour: Number(facCloseHour) || 24,
+          pitchFormat: facFormat,
+          managerUid: currentUser.uid,
+          managerEmail: currentUser.email || '',
+          subscription: {
+            status: 'trial_free',
+            planName: 'Deneme / Başlangıç',
+            monthlyPrice: defaultMonthlyFee,
+            paidUntil: trialEnd.toISOString(),
+          },
+          createdAt: serverTimestamp(),
+        });
+
+        await setDoc(
+          doc(db, 'users', currentUser.uid),
+          {
+            accountType: 'facility_owner',
+            role: 'facility_owner',
+            facilityName: facName.trim(),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+
+        setFeedbackMsg({ type: 'ok', text: 'Yeni halı saha tesisiniz yayına alındı!' });
+      }
+
+      setEditingFacilityId(null);
+      setFacName('');
+      setFacDistrict('');
+      setFacAddress('');
+    } catch (err) {
+      console.error(err);
+      setFeedbackMsg({ type: 'err', text: 'Tesis kaydedilirken hata oluştu.' });
+    } finally {
+      setSavingFacility(false);
+    }
   };
 
-  const handleLeaveQueue = async (slot: SlotState) => {
-    if (!currentUser) return;
-    await leaveSlotQueue(slot.id, currentUser.uid);
-    setStatusBanner(`${slot.startTime} bekleme sırasından ayrıldınız.`);
+  const handleEditFacilityClick = (fac: FacilityItem) => {
+    setEditingFacilityId(fac.id);
+    setFacName(fac.name || '');
+    setFacCity(fac.city || 'İstanbul');
+    setFacDistrict(fac.district || '');
+    setFacAddress(fac.address || '');
+    setFacPhone(fac.phone || '');
+    setFacPrice(fac.hourlyPrice || 1400);
+    setFacOpenHour(fac.openHour ?? 9);
+    setFacCloseHour(fac.closeHour ?? 24);
+    setFacFormat(fac.pitchFormat || '7v7');
   };
 
-  const handleOpenRoomFromBooking = (booking: BookingRecord) => {
-    if (!booking.id || !onCreateRoomFromBooking) return;
-    onCreateRoomFromBooking({
-      bookingId: booking.id,
-      facilityId: booking.facilityId,
-      facilityName: booking.facilityName,
-      fieldId: booking.fieldId,
-      fieldName: booking.fieldName,
-      date: booking.date,
-      startTime: booking.startTime,
-      endTime: booking.endTime,
-      price: booking.price,
+  const handleBookingDecision = async (
+    bookingId: string,
+    nextStatus: 'approved' | 'rejected' | 'cancelled'
+  ) => {
+    try {
+      await updateDoc(doc(db, 'bookings', bookingId), {
+        status: nextStatus,
+        updatedAt: serverTimestamp(),
+      });
+      setFeedbackMsg({
+        type: 'ok',
+        text:
+          nextStatus === 'approved'
+            ? 'Randevu onaylandı.'
+            : nextStatus === 'rejected'
+            ? 'Randevu reddedildi.'
+            : 'Randevu iptal edildi.',
+      });
+    } catch (err) {
+      console.error(err);
+      setFeedbackMsg({ type: 'err', text: 'İşlem sırasında hata oluştu.' });
+    }
+  };
+
+  const handleQuickCreateRoomFromBooking = (
+    facility: { id: string; name: string; city?: string; district?: string; pitchFormat?: string; hourlyPrice?: number },
+    date: string,
+    timeSlot: string
+  ) => {
+    onOpenCreateRoomWithBooking({
+      title: `${facility.name} Maçı (${date} ${timeSlot})`,
+      facilityId: facility.id,
+      facilityName: facility.name,
+      cityDistrict: [facility.city, facility.district].filter(Boolean).join(' / '),
+      matchDate: date,
+      matchTime: timeSlot,
+      format: facility.pitchFormat || '7v7',
+      pricePerHour: facility.hourlyPrice,
     });
   };
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 px-4 py-6 text-slate-100">
-      {/* Üst Başlık ve Görünüm Değiştirici */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/10 bg-slate-900/85 p-5 shadow-lg">
+    <div className="space-y-6 text-slate-100">
+      {/* Üst Başlık ve Sekmeler */}
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5">
         <div>
-          <div className="text-xs font-bold uppercase tracking-wider text-emerald-400">
-            4 DAKİKA KİLİT & SIRA SİSTEMİ
-          </div>
-          <h2 className="mt-1 text-2xl font-extrabold text-white">Halisaha Randevu Merkezi</h2>
-          <p className="mt-1 text-sm text-slate-300">
-            Saat seçtiğinizde {Math.round(HOLD_DURATION_MS / 60000)} dakika kilitlenir; başkası kilitliyse
-            sıraya girip süre dolduğunda devralabilirsiniz.
+          <h1 className="text-2xl font-bold text-white">Halı Saha Randevu & İşletme Merkezi</h1>
+          <p className="text-xs text-slate-400">
+            Müsait sahaları inceleyin, randevu alın ve tek tıkla maç odası kurup kadronuzu toplayın.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={() => setViewMode("player")}
-            className={`rounded-xl px-4 py-2 text-sm font-semibold transition ${
-              viewMode === "player"
-                ? "bg-emerald-500 text-slate-950"
-                : "bg-slate-800 text-slate-200 hover:bg-slate-700"
+            onClick={() => setActiveTab('explore')}
+            className={`rounded-xl px-4 py-2 text-xs font-semibold transition ${
+              activeTab === 'explore'
+                ? 'bg-emerald-500 text-slate-950'
+                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
             }`}
           >
-            Oyuncu Ekranı
+            Sahalar & Randevu Al ({liveFacilities.length})
           </button>
+
           <button
             type="button"
-            onClick={() => setViewMode("owner")}
-            className={`rounded-xl px-4 py-2 text-sm font-semibold transition ${
-              viewMode === "owner"
-                ? "bg-emerald-500 text-slate-950"
-                : "bg-slate-800 text-slate-200 hover:bg-slate-700"
+            onClick={() => {
+              if (!currentUser) return onRequireAuth();
+              setActiveTab('my_bookings');
+            }}
+            className={`rounded-xl px-4 py-2 text-xs font-semibold transition ${
+              activeTab === 'my_bookings'
+                ? 'bg-emerald-500 text-slate-950'
+                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
             }`}
           >
-            Tesis Sahibi & Abonelik
+            Randevularım ({myBookings.length})
           </button>
-          {currentUser && (
+
+          {(accountType === 'facility_owner' || isSuperAdmin) && (
             <button
               type="button"
-              disabled={seeding}
-              onClick={handleSeedSample}
-              className="rounded-xl border border-emerald-400/40 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+              onClick={() => setActiveTab('owner_panel')}
+              className={`rounded-xl px-4 py-2 text-xs font-semibold transition ${
+                activeTab === 'owner_panel'
+                  ? 'bg-amber-400 text-slate-950'
+                  : 'bg-amber-500/20 text-amber-300 border border-amber-400/30 hover:bg-amber-500/30'
+              }`}
             >
-              {seeding ? "Ekleniyor..." : "Örnek Tesis Ekle"}
+              İşletme Yönetim Paneli ({ownerBookings.filter((b) => b.status === 'pending').length} Bekleyen)
             </button>
           )}
         </div>
       </div>
 
-      {statusBanner && (
-        <div className="rounded-xl border border-emerald-400/40 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200">
-          {statusBanner}
+      {feedbackMsg && (
+        <div
+          className={`rounded-xl border px-4 py-3 text-xs font-medium ${
+            feedbackMsg.type === 'ok'
+              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
+              : 'border-red-500/40 bg-red-500/15 text-red-200'
+          }`}
+        >
+          {feedbackMsg.text}
         </div>
       )}
 
-      {/* TESİS SAHİBİ & ABONELİK PANELİ */}
-      {viewMode === "owner" && (
-        <FacilityOwnerPanel
-          currentUser={
-            currentUser
-              ? {
-                  uid: currentUser.uid,
-                  displayName: currentUser.displayName || currentUser.email?.split("@")[0] || "Kullanıcı",
-                  email: currentUser.email,
-                  role: currentUser.role,
-                  isAdmin: currentUser.isAdmin,
-                }
-              : null
-          }
-          facilities={facilities}
-          billingConfig={billingConfig}
-          onOpenAuthModal={onOpenAuthModal}
-        />
-      )}
+      {/* SEKME 1: SAHALAR VE RANDEVU ALMA */}
+      {activeTab === 'explore' && (
+        <div className="grid gap-6 lg:grid-cols-12">
+          <div className="space-y-4 lg:col-span-7">
+            <input
+              type="text"
+              placeholder="Şehir, ilçe veya halı saha adı ara..."
+              value={cityFilter}
+              onChange={(e) => setCityFilter(e.target.value)}
+              className="w-full rounded-xl border border-slate-700 bg-[#0D1520]/90 px-4 py-2.5 text-sm text-white placeholder-slate-400"
+            />
 
-      {/* OYUNCU RANDEVU EKRANI */}
-      {viewMode === "player" && (
-        <div className="space-y-6">
-          {loadingFacilities ? (
-            <div className="rounded-2xl border border-white/10 bg-slate-900/70 p-6 text-center text-sm text-slate-300">
-              Anlaşmalı tesisler yükleniyor...
-            </div>
-          ) : facilities.length === 0 ? (
-            <div className="rounded-2xl border border-white/10 bg-slate-900/75 p-6 text-center space-y-3">
-              <p className="text-sm text-slate-300">Henüz tanımlı anlaşmalı tesis bulunmuyor.</p>
-              {currentUser ? (
-                <div className="flex flex-wrap justify-center gap-2">
-                  <button
-                    type="button"
-                    disabled={seeding}
-                    onClick={handleSeedSample}
-                    className="rounded-xl bg-emerald-500 px-4 py-2 text-sm font-bold text-slate-950 hover:bg-emerald-400"
-                  >
-                    {seeding ? "Ekleniyor..." : "Örnek Tesis Ekle (Atatürk Spor Kompleksi)"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setViewMode("owner")}
-                    className="rounded-xl bg-slate-800 px-4 py-2 text-sm font-semibold text-slate-100 hover:bg-slate-700"
-                  >
-                    Halısaha Sahibi Olarak Tesis Aç
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={onOpenAuthModal}
-                  className="rounded-xl bg-emerald-500 px-4 py-2 text-sm font-bold text-slate-950 hover:bg-emerald-400"
-                >
-                  Giriş Yap / Üye Ol
-                </button>
-              )}
-            </div>
-          ) : (
-            <>
-              {/* Filtreler: Tesis, Saha, Tarih */}
-              <div className="grid gap-4 rounded-2xl border border-white/10 bg-slate-900/80 p-4 md:grid-cols-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-400">Tesis Seçin</label>
-                  <select
-                    value={selectedFacility?.id || ""}
-                    onChange={(e) => {
-                      setSelectedFacilityId(e.target.value);
-                      setSelectedFieldId("");
-                    }}
-                    className="mt-1.5 w-full rounded-xl border border-white/15 bg-slate-950 px-3 py-2.5 text-sm text-white"
-                  >
-                    {facilities.map((fac) => (
-                      <option key={fac.id} value={fac.id}>
-                        {fac.name} ({fac.district}/{fac.city})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-400">Saha Seçin</label>
-                  <select
-                    value={selectedField?.id || ""}
-                    onChange={(e) => setSelectedFieldId(e.target.value)}
-                    className="mt-1.5 w-full rounded-xl border border-white/15 bg-slate-950 px-3 py-2.5 text-sm text-white"
-                  >
-                    {(selectedFacility?.fields || []).map((fld) => (
-                      <option key={fld.id} value={fld.id}>
-                        {fld.name} — {fld.capacity} Kişi ({fld.defaultPrice} TL)
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-400">Tarih Seçin</label>
-                  <input
-                    type="date"
-                    value={selectedDate}
-                    onChange={(e) => setSelectedDate(e.target.value)}
-                    className="mt-1.5 w-full rounded-xl border border-white/15 bg-slate-950 px-3 py-2.5 text-sm text-white"
-                  />
-                </div>
+            {filteredFacilities.length === 0 ? (
+              <div className="rounded-2xl border border-white/10 bg-[#0D1520]/85 p-6 text-center text-sm text-slate-400">
+                Henüz listelenecek aktif tesis bulunamadı.
               </div>
-
-              {selectedFacility?.notes && (
-                <div className="rounded-xl border border-white/10 bg-slate-900/60 px-4 py-2.5 text-xs text-slate-300">
-                  <strong>Tesis Notu:</strong> {selectedFacility.notes}
-                </div>
-              )}
-
-              {/* Saat Slotları Grid */}
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {slots.map((slot) => {
-                  const holdActive =
-                    slot.status === "held" &&
-                    typeof slot.holdExpiresAtMs === "number" &&
-                    slot.holdExpiresAtMs > nowMs;
-
-                  const isHeldByMe = Boolean(holdActive && currentUser && slot.heldByUid === currentUser.uid);
-                  const remainingText = holdActive
-                    ? formatRemainingMs((slot.holdExpiresAtMs || nowMs) - nowMs)
-                    : "00:00";
-
-                  const queueIndex = currentUser
-                    ? slot.queue.findIndex((q) => q.uid === currentUser.uid)
-                    : -1;
-                  const isInQueue = queueIndex >= 0;
-
+            ) : (
+              <div className="space-y-3">
+                {filteredFacilities.map((fac) => {
+                  const locked = isFacilitySubscriptionLocked(fac);
+                  const isSelected = selectedFacility?.id === fac.id;
                   return (
                     <div
-                      key={slot.id}
-                      className={`rounded-2xl border p-4 transition flex flex-col justify-between space-y-4 ${
-                        isHeldByMe
-                          ? "border-emerald-400 bg-emerald-950/35"
-                          : slot.status === "booked"
-                          ? "border-rose-500/35 bg-slate-900/75"
-                          : slot.status === "closed"
-                          ? "border-amber-500/35 bg-slate-900/70"
-                          : holdActive
-                          ? "border-sky-400/45 bg-slate-900/85"
-                          : "border-white/10 bg-slate-900/80 hover:border-emerald-400/50"
+                      key={fac.id}
+                      onClick={() => setSelectedFacility(fac)}
+                      className={`cursor-pointer rounded-2xl border p-4 transition ${
+                        isSelected
+                          ? 'border-emerald-400 bg-emerald-500/10'
+                          : 'border-white/10 bg-[#0D1520]/85 hover:border-white/25'
                       }`}
                     >
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-lg font-extrabold text-white">
-                            {slot.startTime} - {slot.endTime}
-                          </span>
-                          <span
-                            className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                              slot.status === "booked"
-                                ? "bg-rose-500/20 text-rose-300"
-                                : slot.status === "closed"
-                                ? "bg-amber-500/20 text-amber-300"
-                                : isHeldByMe
-                                ? "bg-emerald-500/25 text-emerald-300"
-                                : holdActive
-                                ? "bg-sky-500/20 text-sky-300"
-                                : "bg-emerald-500/20 text-emerald-300"
-                            }`}
-                          >
-                            {slot.status === "booked"
-                              ? "Randevu Alındı"
-                              : slot.status === "closed"
-                              ? "Kapalı"
-                              : isHeldByMe
-                              ? `Sizde Kilitli (${remainingText})`
-                              : holdActive
-                              ? `Kilitli (${remainingText})`
-                              : "Müsait"}
-                          </span>
-                        </div>
-
-                        <div className="text-sm font-semibold text-emerald-300">
-                          {slot.price.toLocaleString("tr-TR")} TL
-                        </div>
-
-                        {holdActive && !isHeldByMe && (
-                          <div className="text-xs text-sky-300">
-                            Şu an <strong>{slot.heldByName || "başka bir oyuncu"}</strong> inceliyor.
-                          </div>
-                        )}
-
-                        {slot.queue.length > 0 && (
-                          <div className="text-xs text-slate-300">
-                            Bekleyen sıra: <strong>{slot.queue.length} kişi</strong>
-                            {isInQueue && (
-                              <span className="ml-1.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-amber-200 font-semibold">
-                                Şu anda sıradasınız ({queueIndex + 1}. sıra)
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <h3 className="text-base font-bold text-white">{fac.name}</h3>
+                            <span className="rounded-md bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
+                              {fac.pitchFormat || '7v7'}
+                            </span>
+                            {locked && (
+                              <span className="rounded-md bg-red-500/20 px-2 py-0.5 text-[11px] font-semibold text-red-300">
+                                Abonman Pasif
                               </span>
                             )}
                           </div>
-                        )}
+                          <p className="mt-1 text-xs text-slate-400">
+                            {fac.city} / {fac.district}
+                            {fac.address ? ` · ${fac.address}` : ''}
+                          </p>
+                          <p className="mt-1 text-xs text-slate-400">
+                            Çalışma Saatleri: {String(fac.openHour ?? 9).padStart(2, '0')}:00 -{' '}
+                            {String(fac.closeHour ?? 24).padStart(2, '0')}:00
+                          </p>
+                        </div>
 
-                        {slot.status === "closed" && (
-                          <div className="text-xs text-amber-300">
-                            {slot.closeReason || "İşletme tarafından kapatıldı"}
+                        <div className="text-right">
+                          <div className="text-lg font-extrabold text-emerald-400">
+                            {Number(fac.hourlyPrice || 0).toLocaleString('tr-TR')} TL
                           </div>
-                        )}
-                      </div>
-
-                      {/* Aksiyon Butonları */}
-                      <div className="space-y-2">
-                        {isHeldByMe ? (
-                          <>
-                            <button
-                              type="button"
-                              disabled={confirmingSlotId === slot.id}
-                              onClick={() => handleConfirmBooking(slot)}
-                              className="w-full rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
-                            >
-                              {confirmingSlotId === slot.id
-                                ? "Onaylanıyor..."
-                                : `Randevuyu Onayla (${remainingText})`}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleReleaseHold(slot)}
-                              className="w-full rounded-xl bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-700"
-                            >
-                              Kilidi Bırak
-                            </button>
-                          </>
-                        ) : slot.status === "available" && !holdActive && slot.queue.length === 0 ? (
-                          <button
-                            type="button"
-                            disabled={busySlotId === slot.id}
-                            onClick={() => handleClaimOrQueue(slot)}
-                            className="w-full rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
-                          >
-                            {busySlotId === slot.id ? "Kilitleniyor..." : "4 Dk Kilitle & Randevu Al"}
-                          </button>
-                        ) : slot.status === "held" || holdActive || slot.queue.length > 0 ? (
-                          isInQueue ? (
-                            <button
-                              type="button"
-                              onClick={() => handleLeaveQueue(slot)}
-                              className="w-full rounded-xl border border-amber-400/40 bg-amber-500/15 px-3.5 py-2 text-xs font-bold text-amber-200 hover:bg-amber-500/25"
-                            >
-                              Sıradasınız ({queueIndex + 1}.) — Sıradan Çık
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={busySlotId === slot.id}
-                              onClick={() => handleClaimOrQueue(slot)}
-                              className="w-full rounded-xl bg-sky-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
-                            >
-                              {busySlotId === slot.id ? "Sıraya Alınıyor..." : "Sıraya Gir"}
-                            </button>
-                          )
-                        ) : (
-                          <button
-                            type="button"
-                            disabled
-                            className="w-full cursor-not-allowed rounded-xl bg-slate-800/80 px-3.5 py-2 text-xs font-semibold text-slate-400"
-                          >
-                            {slot.status === "booked" ? "Bu Saat Dolu" : "Kapalı"}
-                          </button>
-                        )}
+                          <div className="text-[11px] text-slate-400">saatlik ücret</div>
+                        </div>
                       </div>
                     </div>
                   );
                 })}
               </div>
-            </>
-          )}
+            )}
+          </div>
 
-          {/* KULLANICININ ONAYLANMIŞ RANDEVULARI & MAÇ ODASI AKTARIMI */}
-          {currentUser && myBookings.length > 0 && (
-            <div className="space-y-3 rounded-2xl border border-white/10 bg-slate-900/80 p-5">
-              <h3 className="text-base font-bold text-white">Randevularım</h3>
-              <div className="grid gap-3 md:grid-cols-2">
-                {myBookings.map((b) => (
-                  <div
-                    key={b.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-950 p-3.5 text-sm"
-                  >
-                    <div>
-                      <div className="font-bold text-white">
-                        {b.facilityName} — {b.fieldName}
-                      </div>
-                      <div className="text-xs text-slate-400">
-                        {b.date} • {b.startTime}-{b.endTime} •{" "}
-                        <strong className="text-emerald-300">{b.price} TL</strong> •{" "}
-                        {b.status === "confirmed" ? "Onaylandı" : "İptal Edildi"}
-                      </div>
+          {/* Sağ Kolon: Randevu Oluşturma */}
+          <div className="lg:col-span-5">
+            <div className="sticky top-20 rounded-2xl border border-white/10 bg-[#0D1520]/95 p-5">
+              {!selectedFacility ? (
+                <div className="py-10 text-center text-sm text-slate-400">
+                  Sol taraftan bir halı saha seçerek müsait saatleri görüntüleyin ve randevu oluşturun.
+                </div>
+              ) : isFacilitySubscriptionLocked(selectedFacility) ? (
+                <div className="space-y-3 rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-center">
+                  <h3 className="text-base font-bold text-red-200">
+                    Randevu Alımına Kapalı Tesis
+                  </h3>
+                  <p className="text-xs text-red-200/80">
+                    Bu tesisin aylık abonman süresi dolduğu için sistem üzerinden yeni randevu alınamamaktadır.
+                  </p>
+                </div>
+              ) : (
+                <form onSubmit={handleCreateBooking} className="space-y-4">
+                  <div>
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
+                      Seçili Saha
+                    </span>
+                    <h3 className="text-lg font-bold text-white">{selectedFacility.name}</h3>
+                    <p className="text-xs text-slate-400">
+                      {selectedFacility.city} / {selectedFacility.district} ·{' '}
+                      {selectedFacility.hourlyPrice} TL / Saat
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-400">Maç Tarihi</label>
+                    <input
+                      type="date"
+                      value={bookingDate}
+                      min={new Date().toISOString().slice(0, 10)}
+                      onChange={(e) => setBookingDate(e.target.value)}
+                      className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1.5 block text-xs text-slate-400">
+                      Saat Seçimi (Yeşil: Müsait · Kırmızı: Dolu)
+                    </label>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {generatedTimeSlots.map((slot) => {
+                        const isBooked = bookedHoursSet.has(slot);
+                        const isChosen = selectedSlot === slot;
+                        return (
+                          <button
+                            key={slot}
+                            type="button"
+                            disabled={isBooked}
+                            onClick={() => setSelectedSlot(slot)}
+                            className={`rounded-lg py-1.5 text-xs font-semibold transition ${
+                              isBooked
+                                ? 'cursor-not-allowed bg-red-500/20 text-red-300 line-through'
+                                : isChosen
+                                ? 'bg-emerald-500 text-slate-950'
+                                : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                            }`}
+                          >
+                            {slot}
+                          </button>
+                        );
+                      })}
                     </div>
+                  </div>
 
-                    {b.status === "confirmed" && onCreateRoomFromBooking && (
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-400">İletişim Telefonu</label>
+                    <input
+                      type="tel"
+                      placeholder="05XX XXX XX XX"
+                      value={playerPhone}
+                      onChange={(e) => setPlayerPhone(e.target.value)}
+                      required
+                      className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-400">Not (İsteğe bağlı)</label>
+                    <input
+                      type="text"
+                      placeholder="Yelek / kaleci eldiveni talebi vb."
+                      value={bookingNote}
+                      onChange={(e) => setBookingNote(e.target.value)}
+                      className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2">
+                    <button
+                      type="submit"
+                      disabled={submittingBooking}
+                      className="rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
+                    >
+                      {submittingBooking ? 'Gönderiliyor...' : 'Randevu Talebi Gönder'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleQuickCreateRoomFromBooking(
+                          selectedFacility,
+                          bookingDate,
+                          selectedSlot
+                        )
+                      }
+                      className="rounded-xl border border-sky-400/40 bg-sky-500/15 px-4 py-2.5 text-xs font-bold text-sky-300 hover:bg-sky-500/25"
+                    >
+                      Tek Tıkla Maç Odası Kur
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SEKME 2: OYUNCUNUN RANDEVULARI */}
+      {activeTab === 'my_bookings' && (
+        <div className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5">
+          <h2 className="text-base font-bold text-white">Randevularım</h2>
+          {myBookings.length === 0 ? (
+            <p className="text-xs text-slate-400">Henüz oluşturulmuş randevunuz bulunmuyor.</p>
+          ) : (
+            <div className="space-y-2.5">
+              {myBookings.map((b) => (
+                <div
+                  key={b.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-900/75 p-3.5"
+                >
+                  <div>
+                    <div className="font-bold text-white">
+                      {b.facilityName}{' '}
+                      <span
+                        className={`ml-2 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                          b.status === 'approved'
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : b.status === 'rejected' || b.status === 'cancelled'
+                            ? 'bg-red-500/20 text-red-300'
+                            : 'bg-amber-500/20 text-amber-300'
+                        }`}
+                      >
+                        {b.status === 'approved'
+                          ? 'Onaylandı'
+                          : b.status === 'rejected'
+                          ? 'Reddedildi'
+                          : b.status === 'cancelled'
+                          ? 'İptal Edildi'
+                          : 'İşletme Onayı Bekliyor'}
+                      </span>
+                    </div>
+                    <div className="mt-1 text-xs text-slate-400">
+                      Tarih: <strong className="text-slate-200">{b.date}</strong> · Saat:{' '}
+                      <strong className="text-slate-200">{b.timeSlot}</strong> · Tutar:{' '}
+                      {b.totalPrice} TL
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleQuickCreateRoomFromBooking(
+                          {
+                            id: b.facilityId,
+                            name: b.facilityName,
+                            hourlyPrice: b.totalPrice,
+                          },
+                          b.date,
+                          b.timeSlot
+                        )
+                      }
+                      className="rounded-lg bg-sky-400 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-sky-300"
+                    >
+                      Maç Odası Kur
+                    </button>
+
+                    {b.status === 'pending' && (
                       <button
                         type="button"
-                        onClick={() => handleOpenRoomFromBooking(b)}
-                        className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                        onClick={() => handleBookingDecision(b.id, 'cancelled')}
+                        className="rounded-lg bg-red-500/20 px-3 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/30"
                       >
-                        Maç Odası Kur
+                        İptal Et
                       </button>
                     )}
                   </div>
-                ))}
-              </div>
+                </div>
+              ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* SEKME 3: İŞLETME SAHİBİ ÖZEL PANELİ */}
+      {activeTab === 'owner_panel' && (accountType === 'facility_owner' || isSuperAdmin) && (
+        <div className="space-y-6">
+          {/* Tesislerim ve Abonman Durumu */}
+          <div className="grid gap-6 lg:grid-cols-12">
+            <div className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5 lg:col-span-6">
+              <h2 className="text-base font-bold text-white">Tesislerim & Abonman Durumu</h2>
+              {myFacilities.length === 0 ? (
+                <p className="text-xs text-slate-400">
+                  Henüz kayıtlı tesisiniz yok. Sağdaki formdan ilk halı sahanızı ekleyin.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {myFacilities.map((fac) => {
+                    const locked = isFacilitySubscriptionLocked(fac);
+                    return (
+                      <div
+                        key={fac.id}
+                        className="space-y-2 rounded-xl border border-white/10 bg-slate-900/80 p-3.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="font-bold text-white">{fac.name}</div>
+                            <div className="text-xs text-slate-400">
+                              {fac.city} / {fac.district} · {fac.hourlyPrice} TL/saat ·{' '}
+                              {fac.pitchFormat || '7v7'}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleEditFacilityClick(fac)}
+                            className="rounded-lg bg-slate-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-600"
+                          >
+                            Düzenle
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-950/60 px-3 py-2 text-xs">
+                          <span>
+                            Abonman Durumu:{' '}
+                            <strong className={locked ? 'text-red-400' : 'text-emerald-400'}>
+                              {fac.subscription?.status || 'trial_free'}
+                            </strong>
+                          </span>
+                          <span className="text-slate-400">
+                            Bitiş Tarihi:{' '}
+                            {fac.subscription?.paidUntil
+                              ? new Date(fac.subscription.paidUntil).toLocaleDateString('tr-TR')
+                              : 'Tanımlanmadı'}
+                          </span>
+                        </div>
+
+                        {locked && (
+                          <div className="rounded-lg border border-red-500/40 bg-red-500/15 px-3 py-2 text-xs font-semibold text-red-200">
+                            Abonman süreniz doldu, yenilemek için yöneticiyle iletişime geçin.
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Saha Ekle / Düzenle Formu */}
+            <form
+              onSubmit={handleSaveFacility}
+              className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5 lg:col-span-6"
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-bold text-white">
+                  {editingFacilityId ? 'Tesis Bilgilerini Güncelle' : 'Yeni Halı Saha Ekle'}
+                </h2>
+                {editingFacilityId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingFacilityId(null);
+                      setFacName('');
+                    }}
+                    className="text-xs text-slate-400 hover:text-white"
+                  >
+                    Vazgeç
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs text-slate-400">Tesis / Saha Adı</label>
+                  <input
+                    type="text"
+                    required
+                    value={facName}
+                    onChange={(e) => setFacName(e.target.value)}
+                    placeholder="Örn: Arena Çatalca Halı Saha"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-slate-400">Saha Formatı</label>
+                  <select
+                    value={facFormat}
+                    onChange={(e) => setFacFormat(e.target.value)}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                  >
+                    <option value="6v6">6v6 (12 Kişilik)</option>
+                    <option value="7v7">7v7 (14 Kişilik)</option>
+                    <option value="8v8">8v8 (16 Kişilik)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs text-slate-400">Şehir</label>
+                  <input
+                    type="text"
+                    required
+                    value={facCity}
+                    onChange={(e) => setFacCity(e.target.value)}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-slate-400">İlçe</label>
+                  <input
+                    type="text"
+                    required
+                    value={facDistrict}
+                    onChange={(e) => setFacDistrict(e.target.value)}
+                    placeholder="Örn: Çatalca"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs text-slate-400">Saatlik Ücret (TL)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    required
+                    value={facPrice}
+                    onChange={(e) => setFacPrice(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-slate-400">Açılış Saati</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={23}
+                    value={facOpenHour}
+                    onChange={(e) => setFacOpenHour(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-slate-400">Kapanış Saati</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={24}
+                    value={facCloseHour}
+                    onChange={(e) => setFacCloseHour(Number(e.target.value))}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs text-slate-400">Tesis Telefonu</label>
+                  <input
+                    type="tel"
+                    value={facPhone}
+                    onChange={(e) => setFacPhone(e.target.value)}
+                    placeholder="05XX XXX XX XX"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-slate-400">Açık Adres</label>
+                  <input
+                    type="text"
+                    value={facAddress}
+                    onChange={(e) => setFacAddress(e.target.value)}
+                    placeholder="Mahalle, Cadde..."
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingFacility}
+                className="w-full rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
+              >
+                {savingFacility
+                  ? 'Kaydediliyor...'
+                  : editingFacilityId
+                  ? 'Değişiklikleri Kaydet'
+                  : 'Halı Sahayı Kaydet ve Yayınla'}
+              </button>
+            </form>
+          </div>
+
+          {/* Gelen Randevu Talepleri */}
+          <div className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5">
+            <h2 className="text-base font-bold text-white">Gelen Randevu Talepleri</h2>
+            {ownerBookings.length === 0 ? (
+              <p className="text-xs text-slate-400">Tesislerinize gelen henüz bir randevu talebi yok.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {ownerBookings.map((b) => (
+                  <div
+                    key={b.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-900/75 p-3.5"
+                  >
+                    <div>
+                      <div className="font-bold text-white">
+                        {b.facilityName} · {b.date} ({b.timeSlot}){' '}
+                        <span
+                          className={`ml-2 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                            b.status === 'approved'
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : b.status === 'rejected' || b.status === 'cancelled'
+                              ? 'bg-red-500/20 text-red-300'
+                              : 'bg-amber-500/20 text-amber-300'
+                          }`}
+                        >
+                          {b.status === 'approved'
+                            ? 'Onaylı'
+                            : b.status === 'rejected'
+                            ? 'Reddedildi'
+                            : b.status === 'cancelled'
+                            ? 'İptal'
+                            : 'Onay Bekliyor'}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-xs text-slate-400">
+                        Müşteri: <strong className="text-slate-200">{b.userName}</strong> · Tel:{' '}
+                        <strong className="text-slate-200">{b.userPhone || '-'}</strong> · Ücret:{' '}
+                        {b.totalPrice} TL
+                        {b.note ? ` · Not: ${b.note}` : ''}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      {b.status !== 'approved' && (
+                        <button
+                          type="button"
+                          onClick={() => handleBookingDecision(b.id, 'approved')}
+                          className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                        >
+                          Onayla
+                        </button>
+                      )}
+                      {b.status !== 'rejected' && (
+                        <button
+                          type="button"
+                          onClick={() => handleBookingDecision(b.id, 'rejected')}
+                          className="rounded-lg bg-red-500/20 px-3 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/30"
+                        >
+                          Reddet
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>
   );
 };
+
+export default HalisahaRandevuView;
