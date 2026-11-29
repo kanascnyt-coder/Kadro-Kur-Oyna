@@ -1,14 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { Download, Save } from 'lucide-react';
+import { addDoc, collection, serverTimestamp } from 'firebase/firestore';
+import { Award, Download, Save, ShieldCheck, Trophy } from 'lucide-react';
 import { POS_META } from '../constants/football';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
+import { db, handleFirestoreError, OperationType } from '../firebase';
 import type { CardTheme, PitchPosition, PlayerCardPreset } from '../types';
 import { compressImageFile, initialsOf, safeImageUrl } from '../utils/helpers';
 
 interface StudioViewProps {
   onOpenAuth: () => void;
 }
+
+type MatchOutcome = 'win' | 'draw' | 'loss';
 
 export function StudioView({ onOpenAuth }: StudioViewProps) {
   const { user, profile, isVerified, saveCardPreset } = useAuth();
@@ -28,6 +32,19 @@ export function StudioView({ onOpenAuth }: StudioViewProps) {
   const [phy, setPhy] = useState(79);
   const [photoData, setPhotoData] = useState('');
   const [busy, setBusy] = useState(false);
+
+  // 3. Adım: Maç Sonu Skor, MVP ve Güven Puanı State'leri
+  const [matchTitle, setMatchTitle] = useState('Akşam Halı Saha Maçı');
+  const [pitchName, setPitchName] = useState('');
+  const [homeTeamName, setHomeTeamName] = useState('Ev Sahibi');
+  const [awayTeamName, setAwayTeamName] = useState('Deplasman');
+  const [homeScore, setHomeScore] = useState(5);
+  const [awayScore, setAwayScore] = useState(3);
+  const [outcome, setOutcome] = useState<MatchOutcome>('win');
+  const [mvpName, setMvpName] = useState('');
+  const [trustScore, setTrustScore] = useState<1 | 2 | 3 | 4 | 5>(5);
+  const [savingMatch, setSavingMatch] = useState(false);
+  const [reliabilityPct, setReliabilityPct] = useState(96);
 
   useEffect(() => {
     if (profile?.savedCard) {
@@ -49,6 +66,83 @@ export function StudioView({ onOpenAuth }: StudioViewProps) {
       setName(profile.name.slice(0, 20));
     }
   }, [profile]);
+
+  const clampStat = (v: number) => Math.max(1, Math.min(99, Math.round(v)));
+
+  const handleApplyMatchFormToCard = () => {
+    const isMvp =
+      mvpName.trim().length > 0 &&
+      mvpName.trim().toLowerCase() === name.trim().toLowerCase();
+
+    const deltaMap: Record<MatchOutcome, number> = {
+      win: 1,
+      draw: 0,
+      loss: -1,
+    };
+    const baseDelta = deltaMap[outcome] + (isMvp ? 1 : 0);
+
+    setOvr((prev) => clampStat(prev + baseDelta));
+    setSho((prev) => clampStat(prev + (outcome === 'win' ? 1 : 0)));
+    setPas((prev) => clampStat(prev + (isMvp ? 1 : 0)));
+    setDri((prev) => clampStat(prev + (isMvp ? 1 : 0)));
+    setPhy((prev) => clampStat(prev + (trustScore >= 4 ? 1 : 0)));
+
+    const nextRel = Math.min(
+      100,
+      Math.max(50, Math.round(((reliabilityPct * 4) + trustScore * 20) / 5))
+    );
+    setReliabilityPct(nextRel);
+
+    showToast(
+      isMvp
+        ? 'MVP bonusu ve maç formu kart istatistiklerine yansıtıldı!'
+        : 'Maç sonucu kart istatistiklerine uygulandı.',
+      'success'
+    );
+  };
+
+  const handleSaveMatchResult = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || !isVerified) {
+      showToast('Maç sonucu kaydetmek için doğrulanmış hesapla giriş yapmalısınız.', 'warn');
+      onOpenAuth();
+      return;
+    }
+
+    setSavingMatch(true);
+    try {
+      await addDoc(collection(db, 'matchHistory'), {
+        title: matchTitle.trim().slice(0, 80) || 'Halı Saha Maçı',
+        pitchName: pitchName.trim().slice(0, 80),
+        homeTeam: homeTeamName.trim().slice(0, 40) || 'Ev Sahibi',
+        awayTeam: awayTeamName.trim().slice(0, 40) || 'Deplasman',
+        homeScore: Math.max(0, Number(homeScore) || 0),
+        awayScore: Math.max(0, Number(awayScore) || 0),
+        outcome,
+        mvpName: mvpName.trim().slice(0, 40),
+        trustScore,
+        submittedByUid: user.uid,
+        createdAt: serverTimestamp(),
+      });
+
+      if (mvpName.trim() || trustScore) {
+        await addDoc(collection(db, 'matchRatings'), {
+          raterUid: user.uid,
+          playerName: name.trim().slice(0, 40),
+          mvpName: mvpName.trim().slice(0, 40),
+          trustScore,
+          outcome,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      showToast('Maç skoru, MVP ve güven puanı arşive kaydedildi!', 'success');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, 'matchHistory');
+    } finally {
+      setSavingMatch(false);
+    }
+  };
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -103,7 +197,10 @@ export function StudioView({ onOpenAuth }: StudioViewProps) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const palettes: Record<CardTheme, { stops: [string, string, string]; text: string; border: string }> = {
+    const palettes: Record<
+      CardTheme,
+      { stops: [string, string, string]; text: string; border: string }
+    > = {
       gold: { stops: ['#fff6c7', '#e4b94d', '#8f631d'], text: '#241405', border: '#fde68a' },
       silver: { stops: ['#f8fafc', '#cbd5e1', '#64748b'], text: '#0f172a', border: '#f1f5f9' },
       bronze: { stops: ['#fce1c0', '#c88d55', '#6f4222'], text: '#261206', border: '#f3c18f' },
@@ -112,7 +209,6 @@ export function StudioView({ onOpenAuth }: StudioViewProps) {
     };
     const pal = palettes[theme] || palettes.gold;
 
-    // Rounded card base
     ctx.beginPath();
     ctx.roundRect(16, 16, w - 32, h - 32, 38);
     const grad = ctx.createLinearGradient(0, 0, w, h);
@@ -125,7 +221,6 @@ export function StudioView({ onOpenAuth }: StudioViewProps) {
     ctx.strokeStyle = pal.border;
     ctx.stroke();
 
-    // Inner hairline
     ctx.beginPath();
     ctx.roundRect(28, 28, w - 56, h - 56, 28);
     ctx.lineWidth = 1.5;
@@ -146,7 +241,6 @@ export function StudioView({ onOpenAuth }: StudioViewProps) {
     ctx.font = '800 24px sans-serif';
     ctx.fillText(`#${jersey}`, w - 50, 92);
 
-    // Avatar box
     const boxSize = 210;
     const boxX = (w - boxSize) / 2;
     const boxY = 175;
@@ -176,13 +270,11 @@ export function StudioView({ onOpenAuth }: StudioViewProps) {
     }
     ctx.restore();
 
-    // Player Name
     ctx.fillStyle = pal.text;
     ctx.textAlign = 'center';
     ctx.font = '900 34px sans-serif';
     ctx.fillText(name.toUpperCase().slice(0, 18), w / 2, 438);
 
-    // Divider
     ctx.strokeStyle = 'rgba(0,0,0,0.2)';
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -190,7 +282,6 @@ export function StudioView({ onOpenAuth }: StudioViewProps) {
     ctx.lineTo(w - 52, 464);
     ctx.stroke();
 
-    // Attributes 3x2
     const attrs = [
       ['HIZ', pac],
       ['ŞUT', sho],
@@ -232,10 +323,10 @@ export function StudioView({ onOpenAuth }: StudioViewProps) {
         <div>
           <p className="text-xs font-bold text-emerald-400">FC 27 Ultimate Team Stüdyosu</p>
           <h2 className="font-display text-3xl font-extrabold text-white mt-0.5">
-            Oyuncu Kartı Tasarım Stüdyosu
+            Oyuncu Kartı Tasarım &amp; Maç Performans Stüdyosu
           </h2>
           <p className="text-xs text-slate-400 mt-1">
-            Kartını özelleştir, istatistiklerini belirle ve yüksek kaliteli PNG olarak indir.
+            Kartını özelleştir, maç sonu skor/MVP/güven puanını kaydet ve kart istatistiklerini güncelle.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -260,7 +351,7 @@ export function StudioView({ onOpenAuth }: StudioViewProps) {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Live Preview */}
+        {/* Live Preview + Trust Badge */}
         <div className="lg:col-span-5 glass-panel rounded-3xl p-6 flex flex-col items-center justify-center gap-4">
           <div
             className={`${themeClass[theme]} w-[260px] h-[380px] rounded-3xl p-4 flex flex-col justify-between relative overflow-hidden shadow-2xl`}
@@ -327,136 +418,289 @@ export function StudioView({ onOpenAuth }: StudioViewProps) {
               </div>
             </div>
           </div>
+
+          <div className="w-full rounded-2xl border border-emerald-400/25 bg-[#090D16]/75 px-4 py-3 flex items-center justify-between text-xs">
+            <span className="inline-flex items-center gap-1.5 text-emerald-300 font-bold">
+              <ShieldCheck className="w-4 h-4" />
+              Katılım &amp; Güven Skoru
+            </span>
+            <span className="font-mono-num font-extrabold text-white">%{reliabilityPct}</span>
+          </div>
+
           <p className="text-xs text-slate-400 text-center">
             Önizleme anlık güncellenir. PNG çıktısı 480×700 çözünürlükte indirilir.
           </p>
         </div>
 
-        {/* Editor Form */}
-        <div className="lg:col-span-7 glass-panel rounded-3xl p-5 sm:p-6 space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-300 mb-1">Oyuncu Adı</label>
-              <input
-                type="text"
-                maxLength={20}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[#090D16] border border-white/15 text-sm text-white"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-300 mb-1">Kart Teması</label>
-              <select
-                value={theme}
-                onChange={(e) => setTheme(e.target.value as CardTheme)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[#090D16] border border-white/15 text-sm text-white"
-              >
-                <option value="gold">Gold (Altın)</option>
-                <option value="silver">Silver (Gümüş)</option>
-                <option value="bronze">Bronze (Bronz)</option>
-                <option value="special">Special (Neon Promo)</option>
-                <option value="elite">Elite (Siyah &amp; Altın)</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-300 mb-1">Mevki</label>
-              <select
-                value={pos}
-                onChange={(e) => setPos(e.target.value as PitchPosition)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[#090D16] border border-white/15 text-sm text-white"
-              >
-                <option value="GK">KL (Kaleci)</option>
-                <option value="DEF">STP (Defans)</option>
-                <option value="MID">MO (Orta Saha)</option>
-                <option value="FWD">SNT (Forvet)</option>
-              </select>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-xs font-bold text-slate-300 mb-1">Genel Puan</label>
-                <input
-                  type="number"
-                  min={40}
-                  max={99}
-                  value={ovr}
-                  onChange={(e) => setOvr(Number(e.target.value))}
-                  className="w-full px-3 py-2.5 rounded-xl bg-[#090D16] border border-white/15 text-sm text-white font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-300 mb-1">Forma No</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={99}
-                  value={jersey}
-                  onChange={(e) => setJersey(Number(e.target.value))}
-                  className="w-full px-3 py-2.5 rounded-xl bg-[#090D16] border border-white/15 text-sm text-white font-mono-num"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-slate-300 mb-1">
-              Kulüp Kısaltması ve Opsiyonel Fotoğraf
-            </label>
+        {/* Editor Form + Match End MVP & Score */}
+        <div className="lg:col-span-7 space-y-5">
+          <div className="glass-panel rounded-3xl p-5 sm:p-6 space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input
-                type="text"
-                maxLength={10}
-                value={club}
-                onChange={(e) => setClub(e.target.value)}
-                className="px-3.5 py-2.5 rounded-xl bg-[#090D16] border border-white/15 text-sm text-white"
-              />
-              <div className="flex gap-2">
-                <label className="flex-1 cursor-pointer px-3.5 py-2.5 rounded-xl bg-slate-900 border border-emerald-400/35 text-emerald-300 text-xs font-bold text-center hover:bg-emerald-500/15 transition">
-                  Fotoğraf Seç
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={handlePhotoUpload}
-                  />
-                </label>
-                {photoData && (
-                  <button
-                    type="button"
-                    onClick={() => setPhotoData('')}
-                    className="px-3 py-2.5 rounded-xl bg-slate-800 text-xs font-bold text-slate-300"
-                  >
-                    Temizle
-                  </button>
-                )}
+              <div>
+                <label className="block text-xs font-bold text-slate-300 mb-1">Oyuncu Adı</label>
+                <input
+                  type="text"
+                  maxLength={20}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#090D16] border border-white/15 text-sm text-white"
+                />
               </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-300 mb-1">Kart Teması</label>
+                <select
+                  value={theme}
+                  onChange={(e) => setTheme(e.target.value as CardTheme)}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#090D16] border border-white/15 text-sm text-white"
+                >
+                  <option value="gold">Gold (Altın)</option>
+                  <option value="silver">Silver (Gümüş)</option>
+                  <option value="bronze">Bronze (Bronz)</option>
+                  <option value="special">Special (Neon Promo)</option>
+                  <option value="elite">Elite (Siyah &amp; Altın)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-300 mb-1">Mevki</label>
+                <select
+                  value={pos}
+                  onChange={(e) => setPos(e.target.value as PitchPosition)}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#090D16] border border-white/15 text-sm text-white"
+                >
+                  <option value="GK">KL (Kaleci)</option>
+                  <option value="DEF">STP (Defans)</option>
+                  <option value="MID">MO (Orta Saha)</option>
+                  <option value="FWD">SNT (Forvet)</option>
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-bold text-slate-300 mb-1">Genel Puan</label>
+                  <input
+                    type="number"
+                    min={40}
+                    max={99}
+                    value={ovr}
+                    onChange={(e) => setOvr(Number(e.target.value))}
+                    className="w-full px-3 py-2.5 rounded-xl bg-[#090D16] border border-white/15 text-sm text-white font-mono-num"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-300 mb-1">Forma No</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={99}
+                    value={jersey}
+                    onChange={(e) => setJersey(Number(e.target.value))}
+                    className="w-full px-3 py-2.5 rounded-xl bg-[#090D16] border border-white/15 text-sm text-white font-mono-num"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-300 mb-1">
+                Kulüp Kısaltması ve Opsiyonel Fotoğraf
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input
+                  type="text"
+                  maxLength={10}
+                  value={club}
+                  onChange={(e) => setClub(e.target.value)}
+                  className="px-3.5 py-2.5 rounded-xl bg-[#090D16] border border-white/15 text-sm text-white"
+                />
+                <div className="flex gap-2">
+                  <label className="flex-1 cursor-pointer px-3.5 py-2.5 rounded-xl bg-slate-900 border border-emerald-400/35 text-emerald-300 text-xs font-bold text-center hover:bg-emerald-500/15 transition">
+                    Fotoğraf Seç
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={handlePhotoUpload}
+                    />
+                  </label>
+                  {photoData && (
+                    <button
+                      type="button"
+                      onClick={() => setPhotoData('')}
+                      className="px-3 py-2.5 rounded-xl bg-slate-800 text-xs font-bold text-slate-300"
+                    >
+                      Temizle
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2">
+              {(
+                [
+                  ['Hız (HIZ)', pac, setPac],
+                  ['Şut (ŞUT)', sho, setSho],
+                  ['Pas (PAS)', pas, setPas],
+                  ['Dripling (DRİ)', dri, setDri],
+                  ['Defans (DEF)', def, setDef],
+                  ['Fizik (FİZ)', phy, setPhy],
+                ] as [string, number, (v: number) => void][]
+              ).map(([label, val, setter]) => (
+                <div key={label}>
+                  <label className="text-xs font-bold text-slate-400">{label}</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={99}
+                    value={val}
+                    onChange={(e) => setter(Number(e.target.value))}
+                    className="w-full mt-1 px-3 py-2 rounded-lg bg-[#090D16] border border-white/15 text-sm text-white font-mono-num"
+                  />
+                </div>
+              ))}
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2">
-            {(
-              [
-                ['Hız (HIZ)', pac, setPac],
-                ['Şut (ŞUT)', sho, setSho],
-                ['Pas (PAS)', pas, setPas],
-                ['Dripling (DRİ)', dri, setDri],
-                ['Defans (DEF)', def, setDef],
-                ['Fizik (FİZ)', phy, setPhy],
-              ] as [string, number, (v: number) => void][]
-            ).map(([label, val, setter]) => (
-              <div key={label}>
-                <label className="text-xs font-bold text-slate-400">{label}</label>
+          {/* 3. Adım: Maç Sonu Skor, MVP ve Güven Puanı */}
+          <form
+            onSubmit={handleSaveMatchResult}
+            className="glass-panel rounded-3xl p-5 sm:p-6 space-y-4 border-amber-400/25"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-extrabold text-amber-300 flex items-center gap-2">
+                  <Trophy className="w-4 h-4" />
+                  Maç Sonu Skor, MVP &amp; Güven Puanı
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Biten maçın skorunu ve maçın adamını kaydet; dilersen kartına form etkisi uygula.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleApplyMatchFormToCard}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 text-xs font-extrabold transition"
+              >
+                <Award className="w-3.5 h-3.5" />
+                Maç Formunu Karta Uygula
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Maç Başlığı</label>
                 <input
-                  type="number"
-                  min={1}
-                  max={99}
-                  value={val}
-                  onChange={(e) => setter(Number(e.target.value))}
-                  className="w-full mt-1 px-3 py-2 rounded-lg bg-[#090D16] border border-white/15 text-sm text-white font-mono-num"
+                  type="text"
+                  value={matchTitle}
+                  onChange={(e) => setMatchTitle(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-[#090D16] border border-white/15 text-xs text-white"
                 />
               </div>
-            ))}
-          </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Halı Saha</label>
+                <input
+                  type="text"
+                  value={pitchName}
+                  onChange={(e) => setPitchName(e.target.value)}
+                  placeholder="Örn: Yıldız Halı Saha"
+                  className="w-full px-3 py-2 rounded-xl bg-[#090D16] border border-white/15 text-xs text-white"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Ev Sahibi</label>
+                <input
+                  type="text"
+                  value={homeTeamName}
+                  onChange={(e) => setHomeTeamName(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-[#090D16] border border-white/15 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Ev Skoru</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  value={homeScore}
+                  onChange={(e) => setHomeScore(Number(e.target.value))}
+                  className="w-full px-3 py-2 rounded-xl bg-[#090D16] border border-white/15 text-xs text-white font-mono-num"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Deplasman</label>
+                <input
+                  type="text"
+                  value={awayTeamName}
+                  onChange={(e) => setAwayTeamName(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-[#090D16] border border-white/15 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Deplasman Skoru</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  value={awayScore}
+                  onChange={(e) => setAwayScore(Number(e.target.value))}
+                  className="w-full px-3 py-2 rounded-xl bg-[#090D16] border border-white/15 text-xs text-white font-mono-num"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Maç Sonucun</label>
+                <select
+                  value={outcome}
+                  onChange={(e) => setOutcome(e.target.value as MatchOutcome)}
+                  className="w-full px-3 py-2 rounded-xl bg-[#090D16] border border-white/15 text-xs text-white"
+                >
+                  <option value="win">Galibiyet (+1 OVR)</option>
+                  <option value="draw">Beraberlik (0 OVR)</option>
+                  <option value="loss">Mağlubiyet (-1 OVR)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">Maçın Adamı (MVP)</label>
+                <input
+                  type="text"
+                  value={mvpName}
+                  onChange={(e) => setMvpName(e.target.value)}
+                  placeholder="Oyuncu adı"
+                  className="w-full px-3 py-2 rounded-xl bg-[#090D16] border border-white/15 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">
+                  Katılım &amp; Fair-Play (1-5)
+                </label>
+                <select
+                  value={trustScore}
+                  onChange={(e) => setTrustScore(Number(e.target.value) as 1 | 2 | 3 | 4 | 5)}
+                  className="w-full px-3 py-2 rounded-xl bg-[#090D16] border border-white/15 text-xs text-white"
+                >
+                  <option value={5}>5 ★ — Zamanında &amp; Fair-Play</option>
+                  <option value={4}>4 ★ — İyi Katılım</option>
+                  <option value={3}>3 ★ — Standart</option>
+                  <option value={2}>2 ★ — Geç Katılım</option>
+                  <option value={1}>1 ★ — Gelmedi / Sorunlu</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="submit"
+                disabled={savingMatch}
+                className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold transition disabled:opacity-60"
+              >
+                {savingMatch ? 'Kaydediliyor...' : 'Maç Sonucu & MVP Kaydet'}
+              </button>
+            </div>
+          </form>
         </div>
       </div>
     </section>
