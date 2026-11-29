@@ -21,7 +21,7 @@ import {
   HalisahaRandevuView,
   type FacilityItem,
   type RoomPrefillPayload,
-} from './HalisahaRandevuView';
+} from '../../HalisahaRandevuView';
 import { Navbar } from './components/Navbar';
 import { NotificationsModal } from './components/NotificationsModal';
 import { PinModal } from './components/PinModal';
