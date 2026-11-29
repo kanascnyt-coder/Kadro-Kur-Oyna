@@ -7,6 +7,7 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -67,6 +68,8 @@ interface BookingItem {
   durationHours: number;
   totalPrice: number;
   status: 'pending' | 'approved' | 'rejected' | 'cancelled';
+  source?: 'kadrokur' | 'phone' | 'manual';
+  paymentStatus?: 'unpaid' | 'partial' | 'paid' | 'refunded';
   note?: string;
   createdAtLabel?: string;
 }
@@ -127,7 +130,9 @@ type OwnerMenuKey =
   | 'notifications'
   | 'settings';
 
-const OWNER_MENU_ITEMS: Array<{ key: OwnerMenuKey; label: string; badge?: string }> = [
+type CalendarViewMode = 'day' | 'week' | 'month';
+
+const OWNER_MENU_ITEMS: Array<{ key: OwnerMenuKey; label: string }> = [
   { key: 'overview', label: '1. Genel Bakış' },
   { key: 'calendar', label: '2. Rezervasyon Takvimi' },
   { key: 'bookings', label: '3. Rezervasyon Yönetimi' },
@@ -142,9 +147,51 @@ const OWNER_MENU_ITEMS: Array<{ key: OwnerMenuKey; label: string; badge?: string
   { key: 'settings', label: '12. İşletme Ayarları' },
 ];
 
-function getTodayIsoDate(): string {
-  const d = new Date();
+function formatDateLocal(d: Date): string {
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+}
+
+function getTodayIsoDate(): string {
+  return formatDateLocal(new Date());
+}
+
+function addDaysToIsoDate(baseIso: string, deltaDays: number): string {
+  const [y, m, d] = baseIso.split('-').map(Number);
+  if (!y || !m || !d) return getTodayIsoDate();
+  const dt = new Date(y, m - 1, d + deltaDays);
+  return formatDateLocal(dt);
+}
+
+function getWeekDatesFrom(baseIso: string): string[] {
+  const [y, m, d] = baseIso.split('-').map(Number);
+  const dt = new Date(y || 2026, (m || 1) - 1, d || 1);
+  const dayOfWeek = dt.getDay();
+  const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+  const monday = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() + diffToMonday);
+  return Array.from({ length: 7 }, (_, idx) =>
+    formatDateLocal(new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + idx))
+  );
+}
+
+function getMonthDatesGrid(baseIso: string): Array<{ dateStr: string; inCurrentMonth: boolean }> {
+  const [y, m] = baseIso.split('-').map(Number);
+  const year = y || 2026;
+  const monthIdx = (m || 1) - 1;
+  const firstDay = new Date(year, monthIdx, 1);
+  const startOffset = firstDay.getDay() === 0 ? 6 : firstDay.getDay() - 1;
+  const gridStart = new Date(year, monthIdx, 1 - startOffset);
+
+  return Array.from({ length: 35 }, (_, idx) => {
+    const cur = new Date(
+      gridStart.getFullYear(),
+      gridStart.getMonth(),
+      gridStart.getDate() + idx
+    );
+    return {
+      dateStr: formatDateLocal(cur),
+      inCurrentMonth: cur.getMonth() === monthIdx,
+    };
+  });
 }
 
 function getCountdownBadge(dateStr: string, slotStr: string): {
@@ -199,6 +246,7 @@ function slotToMinutes(slot: string | null): number {
 
 function isSlotPastForDate(slot: string, targetDate: string): boolean {
   const todayStr = getTodayIsoDate();
+  if (targetDate < todayStr) return true;
   if (targetDate !== todayStr) return false;
   const now = new Date();
   const currentHour = now.getHours();
@@ -253,6 +301,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   const [allDateBlockedSlots, setAllDateBlockedSlots] = useState<BlockedSlotItem[]>([]);
   const [myBookings, setMyBookings] = useState<BookingItem[]>([]);
   const [ownerBookings, setOwnerBookings] = useState<BookingItem[]>([]);
+  const [ownerAllBlockedSlots, setOwnerAllBlockedSlots] = useState<BlockedSlotItem[]>([]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCity, setSelectedCity] = useState<string>('ALL');
@@ -291,6 +340,34 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   const [blockReason, setBlockReason] = useState<string>('Dış rezervasyon / Bakım');
   const [ownerDateBlockedSlots, setOwnerDateBlockedSlots] = useState<BlockedSlotItem[]>([]);
   const [togglingSlot, setTogglingSlot] = useState<string | null>(null);
+
+  const [calFacilityId, setCalFacilityId] = useState<string>('');
+  const [calViewMode, setCalViewMode] = useState<CalendarViewMode>('day');
+  const [calBaseDate, setCalBaseDate] = useState<string>(() => getTodayIsoDate());
+  const [rangeStartDate, setRangeStartDate] = useState<string>(() => getTodayIsoDate());
+  const [rangeEndDate, setRangeEndDate] = useState<string>(() => getTodayIsoDate());
+  const [rangeStartSlot, setRangeStartSlot] = useState<string>('09:00');
+  const [rangeEndSlot, setRangeEndSlot] = useState<string>('12:00');
+  const [rangeBlockReason, setRangeBlockReason] = useState<string>('Bakım / Özel Etkinlik');
+  const [processingRangeBlock, setProcessingRangeBlock] = useState(false);
+
+  const [inspectedCell, setInspectedCell] = useState<{
+    date: string;
+    slot: string;
+    booking: BookingItem | null;
+    blocked: BlockedSlotItem | null;
+    isPast: boolean;
+  } | null>(null);
+
+  const [manualCustomerName, setManualCustomerName] = useState('');
+  const [manualCustomerPhone, setManualCustomerPhone] = useState('');
+  const [manualPrice, setManualPrice] = useState<number>(1400);
+  const [manualSource, setManualSource] = useState<'phone' | 'manual'>('phone');
+  const [manualNote, setManualNote] = useState('');
+  const [savingManualBooking, setSavingManualBooking] = useState(false);
+
+  const [rescheduleSlot, setRescheduleSlot] = useState<string>('21:00');
+  const [reschedulingBooking, setReschedulingBooking] = useState(false);
 
   useEffect(() => {
     const unsub = onSnapshot(
@@ -441,13 +518,14 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   useEffect(() => {
     if (!currentUser?.uid || (accountType !== 'facility_owner' && !isSuperAdmin)) {
       setOwnerBookings([]);
+      setOwnerAllBlockedSlots([]);
       return;
     }
 
     const q = query(
       collection(db, 'bookings'),
       where('managerUid', '==', currentUser.uid),
-      limit(150)
+      limit(250)
     );
     const unsub = onSnapshot(
       q,
@@ -461,7 +539,29 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
       },
       () => {}
     );
-    return () => unsub();
+
+    const qBlockedAll = query(
+      collection(db, 'blockedSlots'),
+      where('managerUid', '==', currentUser.uid),
+      limit(400)
+    );
+    const unsubBlockedAll = onSnapshot(
+      qBlockedAll,
+      (snap) => {
+        setOwnerAllBlockedSlots(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<BlockedSlotItem, 'id'>),
+          }))
+        );
+      },
+      () => {}
+    );
+
+    return () => {
+      unsub();
+      unsubBlockedAll();
+    };
   }, [currentUser?.uid, accountType, isSuperAdmin]);
 
   useEffect(() => {
@@ -545,10 +645,27 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   }, [liveFacilities, currentUser?.uid]);
 
   useEffect(() => {
-    if (myFacilities.length > 0 && !blockFacilityId) {
-      setBlockFacilityId(myFacilities[0].id);
+    if (myFacilities.length > 0) {
+      if (!blockFacilityId) setBlockFacilityId(myFacilities[0].id);
+      if (!calFacilityId) setCalFacilityId(myFacilities[0].id);
     }
-  }, [myFacilities, blockFacilityId]);
+  }, [myFacilities, blockFacilityId, calFacilityId]);
+
+  const selectedCalFacility = useMemo(
+    () => myFacilities.find((f) => f.id === calFacilityId) || myFacilities[0] || null,
+    [myFacilities, calFacilityId]
+  );
+
+  useEffect(() => {
+    if (selectedCalFacility?.hourlyPrice) {
+      setManualPrice(Number(selectedCalFacility.hourlyPrice) || 1400);
+    }
+  }, [selectedCalFacility?.id, selectedCalFacility?.hourlyPrice]);
+
+  const calSlots = useMemo(
+    () => buildSlotsForFacility(selectedCalFacility),
+    [selectedCalFacility]
+  );
 
   const overviewStats = useMemo(() => {
     const today = getTodayIsoDate();
@@ -565,8 +682,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
 
     const monthlyRevenue = ownerBookings
       .filter(
-        (b) =>
-          (b.date || '').startsWith(currentMonthPrefix) && b.status === 'approved'
+        (b) => (b.date || '').startsWith(currentMonthPrefix) && b.status === 'approved'
       )
       .reduce((acc, b) => acc + (Number(b.totalPrice) || 0), 0);
 
@@ -596,6 +712,330 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
       monthlyRevenue,
     };
   }, [ownerBookings, myFacilities, ownerDateBlockedSlots]);
+
+  const getCellStatusForCalendar = (
+    facilityId: string,
+    dateStr: string,
+    slotStr: string
+  ): {
+    kind: 'approved' | 'pending' | 'blocked' | 'past' | 'free';
+    booking: BookingItem | null;
+    blocked: BlockedSlotItem | null;
+    isPast: boolean;
+  } => {
+    const activeBooking =
+      ownerBookings.find(
+        (b) =>
+          b.facilityId === facilityId &&
+          b.date === dateStr &&
+          b.timeSlot === slotStr &&
+          b.status !== 'cancelled' &&
+          b.status !== 'rejected'
+      ) || null;
+
+    const blockedItem =
+      ownerAllBlockedSlots.find(
+        (bs) =>
+          bs.facilityId === facilityId && bs.date === dateStr && bs.timeSlot === slotStr
+      ) || null;
+
+    const past = isSlotPastForDate(slotStr, dateStr);
+
+    if (activeBooking) {
+      return {
+        kind: activeBooking.status === 'approved' ? 'approved' : 'pending',
+        booking: activeBooking,
+        blocked: blockedItem,
+        isPast: past,
+      };
+    }
+    if (blockedItem) {
+      return {
+        kind: 'blocked',
+        booking: null,
+        blocked: blockedItem,
+        isPast: past,
+      };
+    }
+    if (past) {
+      return {
+        kind: 'past',
+        booking: null,
+        blocked: null,
+        isPast: true,
+      };
+    }
+    return {
+      kind: 'free',
+      booking: null,
+      blocked: null,
+      isPast: false,
+    };
+  };
+
+  const handleSelectCalendarCell = (dateStr: string, slotStr: string) => {
+    if (!selectedCalFacility) return;
+    const statusInfo = getCellStatusForCalendar(selectedCalFacility.id, dateStr, slotStr);
+    setInspectedCell({
+      date: dateStr,
+      slot: slotStr,
+      booking: statusInfo.booking,
+      blocked: statusInfo.blocked,
+      isPast: statusInfo.isPast,
+    });
+    setManualCustomerName('');
+    setManualCustomerPhone('');
+    setManualNote('');
+    setManualPrice(Number(selectedCalFacility.hourlyPrice) || 1400);
+    setManualSource('phone');
+
+    const nextFree =
+      calSlots.find(
+        (s) =>
+          s !== slotStr &&
+          getCellStatusForCalendar(selectedCalFacility.id, dateStr, s).kind === 'free'
+      ) || slotStr;
+    setRescheduleSlot(nextFree);
+  };
+
+  const handleCreateManualOrPhoneBooking = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !selectedCalFacility || !inspectedCell) return;
+    if (!manualCustomerName.trim()) {
+      setFeedbackMsg({ type: 'err', text: 'Lütfen müşteri adı girin.' });
+      return;
+    }
+
+    const { date, slot } = inspectedCell;
+    const conflictDocId = `${selectedCalFacility.id}_${date}_${slot}`;
+    const blockedDocId = `${selectedCalFacility.id}_${date}_${slot}`;
+
+    setSavingManualBooking(true);
+    setFeedbackMsg(null);
+    try {
+      await runTransaction(db, async (tx) => {
+        const lockRef = doc(db, 'bookingSlotLocks', conflictDocId);
+        const blockRef = doc(db, 'blockedSlots', blockedDocId);
+
+        const [lockSnap, blockSnap] = await Promise.all([
+          tx.get(lockRef),
+          tx.get(blockRef),
+        ]);
+
+        if (blockSnap.exists()) {
+          throw new Error('Bu saat dilimi işletme tarafından kapatılmış.');
+        }
+        if (lockSnap.exists() && lockSnap.data()?.active === true) {
+          throw new Error('Bu saha ve saat dilimi için zaten aktif bir rezervasyon var.');
+        }
+
+        const newBookingRef = doc(collection(db, 'bookings'));
+        tx.set(newBookingRef, {
+          facilityId: selectedCalFacility.id,
+          facilityName: selectedCalFacility.name,
+          managerUid: currentUser.uid,
+          userUid: currentUser.uid,
+          userName: manualCustomerName.trim(),
+          userPhone: manualCustomerPhone.trim(),
+          date,
+          timeSlot: slot,
+          durationHours: 1,
+          totalPrice: Number(manualPrice) || 0,
+          status: 'approved',
+          source: manualSource,
+          paymentStatus: 'unpaid',
+          note: manualNote.trim(),
+          createdAt: serverTimestamp(),
+        });
+
+        tx.set(lockRef, {
+          active: true,
+          facilityId: selectedCalFacility.id,
+          date,
+          timeSlot: slot,
+          bookingId: newBookingRef.id,
+          managerUid: currentUser.uid,
+          updatedAt: serverTimestamp(),
+        });
+      });
+
+      setFeedbackMsg({
+        type: 'ok',
+        text: `${selectedCalFacility.name} · ${date} ${slot} için rezervasyon kaydedildi ve çakışma kilidi aktif edildi.`,
+      });
+      setInspectedCell((prev) =>
+        prev
+          ? {
+              ...prev,
+              booking: {
+                id: 'temp',
+                facilityId: selectedCalFacility.id,
+                facilityName: selectedCalFacility.name,
+                managerUid: currentUser.uid,
+                userUid: currentUser.uid,
+                userName: manualCustomerName.trim(),
+                userPhone: manualCustomerPhone.trim(),
+                date,
+                timeSlot: slot,
+                durationHours: 1,
+                totalPrice: Number(manualPrice) || 0,
+                status: 'approved',
+                source: manualSource,
+                paymentStatus: 'unpaid',
+                note: manualNote.trim(),
+              },
+            }
+          : null
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Rezervasyon kaydedilirken çakışma oluştu.';
+      setFeedbackMsg({ type: 'err', text: msg });
+    } finally {
+      setSavingManualBooking(false);
+    }
+  };
+
+  const handleRescheduleBooking = async () => {
+    if (!currentUser || !selectedCalFacility || !inspectedCell?.booking) return;
+    const b = inspectedCell.booking;
+    if (rescheduleSlot === b.timeSlot) {
+      setFeedbackMsg({ type: 'err', text: 'Lütfen farklı bir saat dilimi seçin.' });
+      return;
+    }
+
+    const oldLockId = `${selectedCalFacility.id}_${b.date}_${b.timeSlot}`;
+    const newLockId = `${selectedCalFacility.id}_${b.date}_${rescheduleSlot}`;
+    const newBlockId = `${selectedCalFacility.id}_${b.date}_${rescheduleSlot}`;
+
+    setReschedulingBooking(true);
+    setFeedbackMsg(null);
+    try {
+      await runTransaction(db, async (tx) => {
+        const oldLockRef = doc(db, 'bookingSlotLocks', oldLockId);
+        const newLockRef = doc(db, 'bookingSlotLocks', newLockId);
+        const newBlockRef = doc(db, 'blockedSlots', newBlockId);
+        const bookingRef = doc(db, 'bookings', b.id);
+
+        const [newLockSnap, newBlockSnap] = await Promise.all([
+          tx.get(newLockRef),
+          tx.get(newBlockRef),
+        ]);
+
+        if (newBlockSnap.exists()) {
+          throw new Error('Hedef saat dilimi kapalı.');
+        }
+        if (newLockSnap.exists() && newLockSnap.data()?.active === true) {
+          throw new Error('Hedef saat dilimi zaten dolu, çakışma engellendi.');
+        }
+
+        tx.update(bookingRef, {
+          timeSlot: rescheduleSlot,
+          updatedAt: serverTimestamp(),
+        });
+
+        tx.set(
+          oldLockRef,
+          {
+            active: false,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+
+        tx.set(newLockRef, {
+          active: true,
+          facilityId: selectedCalFacility.id,
+          date: b.date,
+          timeSlot: rescheduleSlot,
+          bookingId: b.id,
+          managerUid: currentUser.uid,
+          updatedAt: serverTimestamp(),
+        });
+      });
+
+      setFeedbackMsg({
+        type: 'ok',
+        text: `Rezervasyon ${b.timeSlot} saatinden ${rescheduleSlot} saatine taşındı.`,
+      });
+      setInspectedCell((prev) =>
+        prev && prev.booking
+          ? {
+              ...prev,
+              slot: rescheduleSlot,
+              booking: { ...prev.booking, timeSlot: rescheduleSlot },
+            }
+          : null
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Saat taşıma sırasında hata oluştu.';
+      setFeedbackMsg({ type: 'err', text: msg });
+    } finally {
+      setReschedulingBooking(false);
+    }
+  };
+
+  const handleRangeBlockSlots = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !selectedCalFacility) return;
+    if (rangeEndDate < rangeStartDate) {
+      setFeedbackMsg({
+        type: 'err',
+        text: 'Bitiş tarihi başlangıç tarihinden önce olamaz.',
+      });
+      return;
+    }
+
+    const startIdx = calSlots.indexOf(rangeStartSlot);
+    const endIdx = calSlots.indexOf(rangeEndSlot);
+    if (startIdx === -1 || endIdx === -1 || endIdx < startIdx) {
+      setFeedbackMsg({
+        type: 'err',
+        text: 'Lütfen geçerli bir saat aralığı seçin.',
+      });
+      return;
+    }
+
+    const chosenSlots = calSlots.slice(startIdx, endIdx + 1);
+    const dates: string[] = [];
+    let cursor = rangeStartDate;
+    let guard = 0;
+    while (cursor <= rangeEndDate && guard < 31) {
+      dates.push(cursor);
+      cursor = addDaysToIsoDate(cursor, 1);
+      guard++;
+    }
+
+    setProcessingRangeBlock(true);
+    setFeedbackMsg(null);
+    try {
+      let count = 0;
+      for (const dt of dates) {
+        for (const sl of chosenSlots) {
+          const docId = `${selectedCalFacility.id}_${dt}_${sl}`;
+          await setDoc(doc(db, 'blockedSlots', docId), {
+            facilityId: selectedCalFacility.id,
+            managerUid: currentUser.uid,
+            date: dt,
+            timeSlot: sl,
+            reason: rangeBlockReason.trim() || 'Bakım / Özel Etkinlik',
+            createdAt: serverTimestamp(),
+          });
+          count++;
+        }
+      }
+      setFeedbackMsg({
+        type: 'ok',
+        text: `${selectedCalFacility.name} için ${count} saat dilimi kapatıldı.`,
+      });
+    } catch (err) {
+      console.error(err);
+      setFeedbackMsg({ type: 'err', text: 'Aralık kapatma sırasında hata oluştu.' });
+    } finally {
+      setProcessingRangeBlock(false);
+    }
+  };
 
   const findRoomForBooking = (booking: BookingItem): ExistingRoomRef | null => {
     const normFac = (booking.facilityName || '').trim().toLowerCase();
@@ -809,10 +1249,16 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     paidBillingActive,
   ]);
 
-  const handleToggleBlockSlot = async (slot: string) => {
-    if (!currentUser || !selectedBlockFacility) return;
-    const docId = `${selectedBlockFacility.id}_${blockDate}_${slot}`;
-    const isAlreadyBlocked = blockedSetForOwnerFacility.has(slot);
+  const handleToggleBlockSlot = async (
+    slot: string,
+    targetFacility: FacilityItem | null = selectedBlockFacility,
+    targetDate: string = blockDate
+  ) => {
+    if (!currentUser || !targetFacility) return;
+    const docId = `${targetFacility.id}_${targetDate}_${slot}`;
+    const isAlreadyBlocked = ownerAllBlockedSlots.some(
+      (bs) => bs.facilityId === targetFacility.id && bs.date === targetDate && bs.timeSlot === slot
+    );
     setTogglingSlot(slot);
     setFeedbackMsg(null);
     try {
@@ -820,22 +1266,23 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
         await deleteDoc(doc(db, 'blockedSlots', docId));
         setFeedbackMsg({
           type: 'ok',
-          text: `${selectedBlockFacility.name} · ${blockDate} ${slot} saati yeniden açıldı.`,
+          text: `${targetFacility.name} · ${targetDate} ${slot} saati yeniden açıldı.`,
         });
       } else {
         await setDoc(doc(db, 'blockedSlots', docId), {
-          facilityId: selectedBlockFacility.id,
+          facilityId: targetFacility.id,
           managerUid: currentUser.uid,
-          date: blockDate,
+          date: targetDate,
           timeSlot: slot,
           reason: blockReason.trim() || 'İşletme tarafından kapatıldı',
           createdAt: serverTimestamp(),
         });
         setFeedbackMsg({
           type: 'ok',
-          text: `${selectedBlockFacility.name} · ${blockDate} ${slot} saati kilitlendi.`,
+          text: `${targetFacility.name} · ${targetDate} ${slot} saati kilitlendi.`,
         });
       }
+      setInspectedCell(null);
     } catch (err) {
       console.error(err);
       setFeedbackMsg({
@@ -873,23 +1320,48 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
       return;
     }
 
+    const lockDocId = `${selectedFacility.id}_${bookingDate}_${selectedSlot}`;
     setSubmittingBooking(true);
     try {
-      await addDoc(collection(db, 'bookings'), {
-        facilityId: selectedFacility.id,
-        facilityName: selectedFacility.name,
-        managerUid: selectedFacility.managerUid || '',
-        userUid: currentUser.uid,
-        userName: currentUser.displayName || currentUser.email || 'Oyuncu',
-        userEmail: currentUser.email || '',
-        userPhone: playerPhone.trim(),
-        date: bookingDate,
-        timeSlot: selectedSlot,
-        durationHours: 1,
-        totalPrice: Number(selectedFacility.hourlyPrice) || 0,
-        status: 'pending' as const,
-        note: bookingNote.trim(),
-        createdAt: serverTimestamp(),
+      await runTransaction(db, async (tx) => {
+        const lockRef = doc(db, 'bookingSlotLocks', lockDocId);
+        const lockSnap = await tx.get(lockRef);
+
+        if (lockSnap.exists() && lockSnap.data()?.active === true) {
+          throw new Error(
+            'Bu saat dilimi başka bir kullanıcı tarafından az önce rezerve edildi.'
+          );
+        }
+
+        const newBookingRef = doc(collection(db, 'bookings'));
+        tx.set(newBookingRef, {
+          facilityId: selectedFacility.id,
+          facilityName: selectedFacility.name,
+          managerUid: selectedFacility.managerUid || '',
+          userUid: currentUser.uid,
+          userName: currentUser.displayName || currentUser.email || 'Oyuncu',
+          userEmail: currentUser.email || '',
+          userPhone: playerPhone.trim(),
+          date: bookingDate,
+          timeSlot: selectedSlot,
+          durationHours: 1,
+          totalPrice: Number(selectedFacility.hourlyPrice) || 0,
+          status: 'pending' as const,
+          source: 'kadrokur' as const,
+          paymentStatus: 'unpaid' as const,
+          note: bookingNote.trim(),
+          createdAt: serverTimestamp(),
+        });
+
+        tx.set(lockRef, {
+          active: true,
+          facilityId: selectedFacility.id,
+          date: bookingDate,
+          timeSlot: selectedSlot,
+          bookingId: newBookingRef.id,
+          managerUid: selectedFacility.managerUid || '',
+          updatedAt: serverTimestamp(),
+        });
       });
 
       setFeedbackMsg({
@@ -898,11 +1370,11 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
       });
       setBookingNote('');
     } catch (err) {
-      console.error(err);
-      setFeedbackMsg({
-        type: 'err',
-        text: 'Randevu oluşturulurken hata oluştu. Lütfen tekrar deneyin.',
-      });
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Randevu oluşturulurken hata oluştu. Lütfen tekrar deneyin.';
+      setFeedbackMsg({ type: 'err', text: msg });
     } finally {
       setSubmittingBooking(false);
     }
@@ -973,6 +1445,9 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
 
         if (!blockFacilityId) {
           setBlockFacilityId(createdRef.id);
+        }
+        if (!calFacilityId) {
+          setCalFacilityId(createdRef.id);
         }
 
         await setDoc(
@@ -1082,6 +1557,21 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
       });
 
       if (
+        targetBooking &&
+        (nextStatus === 'rejected' || nextStatus === 'cancelled') &&
+        targetBooking.facilityId &&
+        targetBooking.date &&
+        targetBooking.timeSlot
+      ) {
+        const lockId = `${targetBooking.facilityId}_${targetBooking.date}_${targetBooking.timeSlot}`;
+        await setDoc(
+          doc(db, 'bookingSlotLocks', lockId),
+          { active: false, updatedAt: serverTimestamp() },
+          { merge: true }
+        );
+      }
+
+      if (
         targetBooking?.userUid &&
         (nextStatus === 'approved' || nextStatus === 'rejected')
       ) {
@@ -1106,6 +1596,14 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
           read: false,
           createdAt: serverTimestamp(),
         });
+      }
+
+      if (inspectedCell?.booking?.id === bookingId) {
+        setInspectedCell((prev) =>
+          prev && prev.booking
+            ? { ...prev, booking: { ...prev.booking, status: nextStatus } }
+            : null
+        );
       }
 
       setFeedbackMsg({
@@ -1151,6 +1649,8 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
 
   const hasOwnerAccess = accountType === 'facility_owner' || isSuperAdmin;
   const pendingOwnerCount = ownerBookings.filter((b) => b.status === 'pending').length;
+  const weekDates = useMemo(() => getWeekDatesFrom(calBaseDate), [calBaseDate]);
+  const monthGridDates = useMemo(() => getMonthDatesGrid(calBaseDate), [calBaseDate]);
 
   return (
     <div className="space-y-6 text-slate-100">
@@ -1808,6 +2308,568 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                 </div>
               </div>
             </div>
+
+            {ownerSection === 'calendar' && (
+              <div className="space-y-5">
+                <div className="space-y-4 rounded-2xl border border-white/10 bg-[#0D1520]/95 p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-base font-bold text-white">
+                        Gelişmiş Rezervasyon Takvimi
+                      </h2>
+                      <p className="text-xs text-slate-400">
+                        Saat dilimine tıklayarak detay açın, telefon rezervasyonu ekleyin veya taşıyın.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={selectedCalFacility?.id || ''}
+                        onChange={(e) => {
+                          setCalFacilityId(e.target.value);
+                          setInspectedCell(null);
+                        }}
+                        aria-label="Takvim tesisi seç"
+                        className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-white"
+                      >
+                        {myFacilities.map((fac) => (
+                          <option key={fac.id} value={fac.id}>
+                            {fac.name}
+                          </option>
+                        ))}
+                      </select>
+
+                      <div className="flex rounded-xl border border-slate-700 bg-slate-900 p-0.5">
+                        {(
+                          [
+                            { id: 'day', label: 'Günlük' },
+                            { id: 'week', label: 'Haftalık' },
+                            { id: 'month', label: 'Aylık' },
+                          ] as Array<{ id: CalendarViewMode; label: string }>
+                        ).map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => setCalViewMode(m.id)}
+                            className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                              calViewMode === m.id
+                                ? 'bg-emerald-500 text-slate-950'
+                                : 'text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <input
+                        type="date"
+                        value={calBaseDate}
+                        onChange={(e) => setCalBaseDate(e.target.value)}
+                        aria-label="Takvim tarihi"
+                        className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3 rounded-xl border border-white/5 bg-slate-900/60 px-3.5 py-2 text-[11px]">
+                    <span className="flex items-center gap-1.5 text-emerald-300">
+                      <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" /> Boş Saat
+                    </span>
+                    <span className="flex items-center gap-1.5 text-sky-300">
+                      <span className="h-2.5 w-2.5 rounded-full bg-sky-400" /> Onaylanmış
+                    </span>
+                    <span className="flex items-center gap-1.5 text-amber-300">
+                      <span className="h-2.5 w-2.5 rounded-full bg-amber-400" /> Onay Bekleyen
+                    </span>
+                    <span className="flex items-center gap-1.5 text-slate-300">
+                      <span className="h-2.5 w-2.5 rounded-full bg-slate-500" /> Kapalı Saat
+                    </span>
+                    <span className="flex items-center gap-1.5 text-red-300">
+                      <span className="h-2.5 w-2.5 rounded-full bg-red-400" /> Geçmiş / Dolu
+                    </span>
+                  </div>
+
+                  {!selectedCalFacility ? (
+                    <p className="text-xs text-slate-400">
+                      Takvimi görüntülemek için önce bir tesis ekleyin.
+                    </p>
+                  ) : calViewMode === 'day' ? (
+                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4">
+                      {calSlots.map((slot) => {
+                        const info = getCellStatusForCalendar(
+                          selectedCalFacility.id,
+                          calBaseDate,
+                          slot
+                        );
+                        const styleClass =
+                          info.kind === 'approved'
+                            ? 'border-sky-400/50 bg-sky-500/20 text-sky-100 hover:bg-sky-500/30'
+                            : info.kind === 'pending'
+                            ? 'border-amber-400/50 bg-amber-500/20 text-amber-100 hover:bg-amber-500/30'
+                            : info.kind === 'blocked'
+                            ? 'border-slate-500/50 bg-slate-700/40 text-slate-200 hover:bg-slate-700/60'
+                            : info.kind === 'past'
+                            ? 'border-red-500/30 bg-red-500/15 text-red-200 hover:bg-red-500/25'
+                            : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25';
+
+                        const statusLabel =
+                          info.kind === 'approved'
+                            ? `Onaylı · ${info.booking?.userName || 'Müşteri'}`
+                            : info.kind === 'pending'
+                            ? `Bekliyor · ${info.booking?.userName || 'Müşteri'}`
+                            : info.kind === 'blocked'
+                            ? `Kapalı · ${info.blocked?.reason || 'Kilitli'}`
+                            : info.kind === 'past'
+                            ? 'Geçmiş Saat'
+                            : 'Boş Saat';
+
+                        return (
+                          <button
+                            key={slot}
+                            type="button"
+                            onClick={() => handleSelectCalendarCell(calBaseDate, slot)}
+                            className={`rounded-xl border p-3 text-left transition ${styleClass}`}
+                          >
+                            <div className="flex items-center justify-between text-xs font-extrabold">
+                              <span>{slot}</span>
+                              <span>{Number(selectedCalFacility.hourlyPrice || 0)} TL</span>
+                            </div>
+                            <div className="mt-1 truncate text-[11px] opacity-90">
+                              {statusLabel}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : calViewMode === 'week' ? (
+                    <div className="overflow-x-auto">
+                      <div className="min-w-[680px] space-y-1.5">
+                        <div className="grid grid-cols-8 gap-1.5 text-[11px] font-bold text-slate-300">
+                          <div className="rounded-lg bg-slate-900 px-2 py-2">Saat</div>
+                          {weekDates.map((dStr) => (
+                            <div
+                              key={dStr}
+                              className={`rounded-lg px-2 py-2 text-center ${
+                                dStr === calBaseDate
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : 'bg-slate-900'
+                              }`}
+                            >
+                              {dStr.slice(5)}
+                            </div>
+                          ))}
+                        </div>
+
+                        {calSlots.map((slot) => (
+                          <div key={slot} className="grid grid-cols-8 gap-1.5 text-[11px]">
+                            <div className="flex items-center rounded-lg bg-slate-900/90 px-2 font-bold text-slate-300">
+                              {slot}
+                            </div>
+                            {weekDates.map((dStr) => {
+                              const info = getCellStatusForCalendar(
+                                selectedCalFacility.id,
+                                dStr,
+                                slot
+                              );
+                              const boxColor =
+                                info.kind === 'approved'
+                                  ? 'border-sky-400/40 bg-sky-500/20 text-sky-200'
+                                  : info.kind === 'pending'
+                                  ? 'border-amber-400/40 bg-amber-500/20 text-amber-200'
+                                  : info.kind === 'blocked'
+                                  ? 'border-slate-500/40 bg-slate-700/40 text-slate-300'
+                                  : info.kind === 'past'
+                                  ? 'border-red-500/25 bg-red-500/15 text-red-300'
+                                  : 'border-emerald-500/30 bg-emerald-500/15 text-emerald-200';
+
+                              return (
+                                <button
+                                  key={`${dStr}_${slot}`}
+                                  type="button"
+                                  onClick={() => handleSelectCalendarCell(dStr, slot)}
+                                  className={`truncate rounded-lg border px-1.5 py-2 text-center font-semibold transition hover:brightness-110 ${boxColor}`}
+                                >
+                                  {info.kind === 'approved'
+                                    ? info.booking?.userName || 'Onaylı'
+                                    : info.kind === 'pending'
+                                    ? 'Bekliyor'
+                                    : info.kind === 'blocked'
+                                    ? 'Kapalı'
+                                    : info.kind === 'past'
+                                    ? 'Geçmiş'
+                                    : 'Boş'}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-7 gap-1.5 text-center text-[11px] font-bold text-slate-400">
+                        <div>Pzt</div>
+                        <div>Sal</div>
+                        <div>Çar</div>
+                        <div>Per</div>
+                        <div>Cum</div>
+                        <div>Cmt</div>
+                        <div>Paz</div>
+                      </div>
+                      <div className="grid grid-cols-7 gap-1.5">
+                        {monthGridDates.map(({ dateStr, inCurrentMonth }) => {
+                          const dayBookings = ownerBookings.filter(
+                            (b) =>
+                              b.facilityId === selectedCalFacility.id &&
+                              b.date === dateStr &&
+                              b.status !== 'cancelled' &&
+                              b.status !== 'rejected'
+                          );
+                          const dayBlocked = ownerAllBlockedSlots.filter(
+                            (bs) => bs.facilityId === selectedCalFacility.id && bs.date === dateStr
+                          );
+                          const totalUsed = dayBookings.length + dayBlocked.length;
+                          const freeApprox = Math.max(0, calSlots.length - totalUsed);
+
+                          return (
+                            <button
+                              key={dateStr}
+                              type="button"
+                              onClick={() => {
+                                setCalBaseDate(dateStr);
+                                setCalViewMode('day');
+                              }}
+                              className={`rounded-xl border p-2 text-left transition ${
+                                inCurrentMonth
+                                  ? 'border-white/10 bg-slate-900/80 hover:border-emerald-400/50'
+                                  : 'border-white/5 bg-slate-950/50 opacity-50'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between text-xs font-bold text-white">
+                                <span>{dateStr.slice(8)}</span>
+                                {dayBookings.length > 0 && (
+                                  <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] text-sky-300">
+                                    {dayBookings.length} rez
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-1 text-[10px] text-emerald-300">
+                                {freeApprox} boş saat
+                              </div>
+                              {dayBlocked.length > 0 && (
+                                <div className="text-[10px] text-slate-400">
+                                  {dayBlocked.length} kapalı
+                                </div>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {inspectedCell && selectedCalFacility && (
+                  <div className="space-y-4 rounded-2xl border border-emerald-400/40 bg-[#0D1520]/95 p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-400">
+                          Saat Detay Penceresi · {selectedCalFacility.name}
+                        </span>
+                        <h3 className="text-lg font-bold text-white">
+                          {inspectedCell.date} · {inspectedCell.slot}
+                        </h3>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setInspectedCell(null)}
+                        className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-700"
+                      >
+                        Kapat
+                      </button>
+                    </div>
+
+                    {inspectedCell.booking ? (
+                      <div className="space-y-4 rounded-xl border border-white/10 bg-slate-900/80 p-4 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="text-sm font-bold text-white">
+                              Müşteri: {inspectedCell.booking.userName}
+                            </div>
+                            <div className="mt-0.5 text-slate-400">
+                              Telefon: {inspectedCell.booking.userPhone || '-'} · Kaynak:{' '}
+                              <strong className="text-slate-200">
+                                {inspectedCell.booking.source === 'phone'
+                                  ? 'Telefonla'
+                                  : inspectedCell.booking.source === 'manual'
+                                  ? 'İşletme Manuel'
+                                  : 'KadroKur'}
+                              </strong>{' '}
+                              · Ücret: {inspectedCell.booking.totalPrice} TL
+                            </div>
+                            {inspectedCell.booking.note && (
+                              <div className="mt-1 text-slate-300">
+                                Not: {inspectedCell.booking.note}
+                              </div>
+                            )}
+                          </div>
+
+                          <span className="rounded-md bg-sky-500/20 px-2.5 py-1 text-[11px] font-bold text-sky-300">
+                            Durum: {inspectedCell.booking.status}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 border-t border-white/10 pt-3">
+                          <select
+                            value={rescheduleSlot}
+                            onChange={(e) => setRescheduleSlot(e.target.value)}
+                            aria-label="Yeni saat seç"
+                            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
+                          >
+                            {calSlots.map((s) => (
+                              <option key={s} value={s}>
+                                {s}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={reschedulingBooking}
+                            onClick={handleRescheduleBooking}
+                            className="rounded-lg bg-sky-400 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-sky-300 disabled:opacity-60"
+                          >
+                            {reschedulingBooking ? 'Taşınıyor...' : 'Başka Saate Taşı'}
+                          </button>
+
+                          {inspectedCell.booking.status === 'pending' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleBookingDecision(inspectedCell.booking!.id, 'approved')
+                              }
+                              className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                            >
+                              Onayla
+                            </button>
+                          )}
+
+                          {inspectedCell.booking.status !== 'cancelled' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleBookingDecision(inspectedCell.booking!.id, 'cancelled')
+                              }
+                              className="rounded-lg bg-red-500/20 px-3 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/30"
+                            >
+                              Rezervasyonu İptal Et
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ) : inspectedCell.blocked ? (
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-600/40 bg-slate-900/80 p-4 text-xs">
+                        <div>
+                          <div className="font-bold text-white">
+                            Bu saat işletme tarafından kapatılmış.
+                          </div>
+                          <div className="mt-0.5 text-slate-400">
+                            Sebep: {inspectedCell.blocked.reason || 'Kapalı Saat'}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleToggleBlockSlot(
+                              inspectedCell.slot,
+                              selectedCalFacility,
+                              inspectedCell.date
+                            )
+                          }
+                          className="rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                        >
+                          Saati Tekrar Aç
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="grid gap-4 lg:grid-cols-12">
+                        <form
+                          onSubmit={handleCreateManualOrPhoneBooking}
+                          className="space-y-3 rounded-xl border border-white/10 bg-slate-900/80 p-4 lg:col-span-8"
+                        >
+                          <div className="text-xs font-bold text-emerald-300">
+                            Boş Saate Telefon / Manuel Rezervasyon Kaydet
+                          </div>
+                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                            <input
+                              type="text"
+                              required
+                              placeholder="Müşteri Adı Soyadı"
+                              value={manualCustomerName}
+                              onChange={(e) => setManualCustomerName(e.target.value)}
+                              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                            />
+                            <input
+                              type="tel"
+                              placeholder="05XX XXX XX XX"
+                              value={manualCustomerPhone}
+                              onChange={(e) => setManualCustomerPhone(e.target.value)}
+                              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                            />
+                            <input
+                              type="number"
+                              min={0}
+                              value={manualPrice}
+                              onChange={(e) => setManualPrice(Number(e.target.value))}
+                              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                            />
+                          </div>
+                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                            <select
+                              value={manualSource}
+                              onChange={(e) =>
+                                setManualSource(e.target.value as 'phone' | 'manual')
+                              }
+                              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                            >
+                              <option value="phone">Kaynak: Telefonla</option>
+                              <option value="manual">Kaynak: İşletme Manuel</option>
+                            </select>
+                            <input
+                              type="text"
+                              placeholder="Not (isteğe bağlı)"
+                              value={manualNote}
+                              onChange={(e) => setManualNote(e.target.value)}
+                              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
+                            />
+                          </div>
+                          <button
+                            type="submit"
+                            disabled={savingManualBooking}
+                            className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
+                          >
+                            {savingManualBooking
+                              ? 'Kaydediliyor...'
+                              : 'Çakışma Korumalı Rezervasyon Oluştur'}
+                          </button>
+                        </form>
+
+                        <div className="flex flex-col justify-between rounded-xl border border-white/10 bg-slate-900/80 p-4 lg:col-span-4">
+                          <div>
+                            <div className="text-xs font-bold text-white">Bu Saati Kapat</div>
+                            <p className="mt-1 text-[11px] text-slate-400">
+                              Bakım veya dış rezervasyon için bu saati hemen kilitleyin.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleToggleBlockSlot(
+                                inspectedCell.slot,
+                                selectedCalFacility,
+                                inspectedCell.date
+                              )
+                            }
+                            className="mt-3 rounded-lg bg-slate-700 px-3 py-2 text-xs font-bold text-white hover:bg-slate-600"
+                          >
+                            Saati Kapat / Kilitle
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {selectedCalFacility && (
+                  <form
+                    onSubmit={handleRangeBlockSlots}
+                    className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5"
+                  >
+                    <div>
+                      <h3 className="text-sm font-bold text-white">
+                        Bakım veya Özel Etkinlik İçin Tarih / Saat Aralığı Kapatma
+                      </h3>
+                      <p className="text-xs text-slate-400">
+                        Seçili tarih aralığı ve saat dilimlerindeki saatleri toplu olarak kapatın.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                      <div>
+                        <label className="mb-1 block text-[11px] text-slate-400">
+                          Başlangıç Tarihi
+                        </label>
+                        <input
+                          type="date"
+                          value={rangeStartDate}
+                          onChange={(e) => setRangeStartDate(e.target.value)}
+                          className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] text-slate-400">
+                          Bitiş Tarihi
+                        </label>
+                        <input
+                          type="date"
+                          value={rangeEndDate}
+                          onChange={(e) => setRangeEndDate(e.target.value)}
+                          className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] text-slate-400">
+                          Başlangıç Saati
+                        </label>
+                        <select
+                          value={rangeStartSlot}
+                          onChange={(e) => setRangeStartSlot(e.target.value)}
+                          className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                        >
+                          {calSlots.map((s) => (
+                            <option key={s} value={s}>
+                              {s}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] text-slate-400">
+                          Bitiş Saati
+                        </label>
+                        <select
+                          value={rangeEndSlot}
+                          onChange={(e) => setRangeEndSlot(e.target.value)}
+                          className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                        >
+                          {calSlots.map((s) => (
+                            <option key={s} value={s}>
+                              {s}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] text-slate-400">Sebep</label>
+                        <input
+                          type="text"
+                          value={rangeBlockReason}
+                          onChange={(e) => setRangeBlockReason(e.target.value)}
+                          className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={processingRangeBlock}
+                      className="rounded-xl bg-amber-400 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-300 disabled:opacity-60"
+                    >
+                      {processingRangeBlock ? 'Kapatılıyor...' : 'Aralığı Kapat'}
+                    </button>
+                  </form>
+                )}
+              </div>
+            )}
 
             {ownerSection === 'overview' && (
               <div className="space-y-6">
@@ -2486,6 +3548,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
 
             {![
               'overview',
+              'calendar',
               'facilities',
               'bookings',
               'settings',
@@ -2495,7 +3558,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                   {OWNER_MENU_ITEMS.find((m) => m.key === ownerSection)?.label}
                 </h2>
                 <p className="text-xs text-slate-400">
-                  Bu modülü sıradaki aşamada mevcut Firestore verileriniz ve çakışma/fiyat kurallarınızla tam aktif hale getireceğiz.
+                  Bu modülü sıradaki aşamada mevcut Firestore verileriniz ve fiyat/finans/rapor kurallarınızla tam aktif hale getireceğiz.
                 </p>
               </div>
             )}
