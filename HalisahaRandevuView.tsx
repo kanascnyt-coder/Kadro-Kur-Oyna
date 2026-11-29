@@ -86,6 +86,18 @@ function getTodayIsoDate(): string {
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 }
 
+function isSlotPastForDate(slot: string, targetDate: string): boolean {
+  const todayStr = getTodayIsoDate();
+  if (targetDate !== todayStr) return false;
+  const now = new Date();
+  const currentHour = now.getHours();
+  const currentMinute = now.getMinutes();
+  const [slotHourStr, slotMinStr] = slot.split(':');
+  const slotHour = Number(slotHourStr || 0);
+  const slotMin = Number(slotMinStr || 0);
+  return slotHour < currentHour || (slotHour === currentHour && slotMin <= currentMinute);
+}
+
 function buildSlotsForFacility(fac: FacilityItem | null): string[] {
   const start = Math.max(0, Math.min(23, Number(fac?.openHour ?? 9)));
   const end = Math.max(start + 1, Math.min(24, Number(fac?.closeHour ?? 24)));
@@ -321,12 +333,18 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     const booked = getBookedSlotsForFacilityOnDate(facility.id);
     return allSlots.filter((slot) => {
       if (booked.has(slot)) return false;
+      if (isSlotPastForDate(slot, bookingDate)) return false;
       if (quickFilter === 'evening') {
         const hour = Number(slot.split(':')[0] || 0);
         return hour >= 19;
       }
       return true;
     });
+  };
+
+  const getEarliestAvailableSlot = (facility: FacilityItem): string | null => {
+    const slots = getAvailableSlotsForFacility(facility);
+    return slots.length > 0 ? slots[0] : null;
   };
 
   const availableCities = useMemo(() => {
@@ -386,6 +404,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     quickFilter,
     searchQuery,
     allDateBookings,
+    bookingDate,
     paidBillingActive,
   ]);
 
@@ -413,8 +432,13 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     const booked = getBookedSlotsForFacilityOnDate(selectedFacility.id);
     if (allSlots.length === 0) return;
 
-    if (!allSlots.includes(selectedSlot) || booked.has(selectedSlot)) {
-      const firstFree = allSlots.find((s) => !booked.has(s));
+    const isCurrentUnavailable =
+      !allSlots.includes(selectedSlot) ||
+      booked.has(selectedSlot) ||
+      isSlotPastForDate(selectedSlot, bookingDate);
+
+    if (isCurrentUnavailable) {
+      const firstFree = allSlots.find((s) => !booked.has(s) && !isSlotPastForDate(s, bookingDate));
       if (firstFree) {
         setSelectedSlot(firstFree);
       }
@@ -439,10 +463,10 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
       return;
     }
 
-    if (bookedHoursSet.has(selectedSlot)) {
+    if (bookedHoursSet.has(selectedSlot) || isSlotPastForDate(selectedSlot, bookingDate)) {
       setFeedbackMsg({
         type: 'err',
-        text: 'Seçtiğiniz saat dilimi dolu, lütfen başka bir saat seçin.',
+        text: 'Seçtiğiniz saat dilimi dolu veya geçmiş, lütfen müsait bir saat seçin.',
       });
       return;
     }
@@ -826,11 +850,18 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                 {filteredFacilities.map((fac) => {
                   const locked = isFacilitySubscriptionLocked(fac);
                   const isSelected = selectedFacility?.id === fac.id;
-                  const freeCount = getAvailableSlotsForFacility(fac).length;
+                  const availableSlots = getAvailableSlotsForFacility(fac);
+                  const freeCount = availableSlots.length;
+                  const earliestSlot = availableSlots[0] || null;
                   return (
                     <div
                       key={fac.id}
-                      onClick={() => setSelectedFacility(fac)}
+                      onClick={() => {
+                        setSelectedFacility(fac);
+                        if (earliestSlot) {
+                          setSelectedSlot(earliestSlot);
+                        }
+                      }}
                       className={`cursor-pointer rounded-2xl border p-4 transition ${
                         isSelected
                           ? 'border-emerald-400 bg-emerald-500/10'
@@ -849,15 +880,22 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                                 Abonman Pasif
                               </span>
                             ) : (
-                              <span
-                                className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                                  freeCount > 0
-                                    ? 'bg-emerald-500/20 text-emerald-300'
-                                    : 'bg-amber-500/20 text-amber-300'
-                                }`}
-                              >
-                                {freeCount > 0 ? `${freeCount} boş saat` : 'Bugün dolu'}
-                              </span>
+                              <>
+                                <span
+                                  className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                                    freeCount > 0
+                                      ? 'bg-emerald-500/20 text-emerald-300'
+                                      : 'bg-amber-500/20 text-amber-300'
+                                  }`}
+                                >
+                                  {freeCount > 0 ? `${freeCount} boş saat` : 'Bugün dolu'}
+                                </span>
+                                {earliestSlot && (
+                                  <span className="rounded-md border border-sky-400/30 bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-300">
+                                    İlk boş: {earliestSlot}
+                                  </span>
+                                )}
+                              </>
                             )}
                           </div>
                           <p className="mt-1 text-xs text-slate-400">
@@ -903,7 +941,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                 <form onSubmit={handleCreateBooking} className="space-y-4">
                   <div>
                     <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
-                      Seçili Saha · {generatedTimeSlots.length - bookedHoursSet.size} Boş Saat
+                      Seçili Saha · {getAvailableSlotsForFacility(selectedFacility).length} Boş Saat
                     </span>
                     <h3 className="text-lg font-bold text-white">{selectedFacility.name}</h3>
                     <p className="text-xs text-slate-400">
@@ -932,16 +970,20 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                     <div className="grid grid-cols-4 gap-1.5">
                       {generatedTimeSlots.map((slot) => {
                         const isBooked = bookedHoursSet.has(slot);
-                        const isChosen = selectedSlot === slot;
+                        const isPast = isSlotPastForDate(slot, bookingDate);
+                        const isDisabled = isBooked || isPast;
+                        const isChosen = selectedSlot === slot && !isDisabled;
                         return (
                           <button
                             key={slot}
                             type="button"
-                            disabled={isBooked}
+                            disabled={isDisabled}
                             onClick={() => setSelectedSlot(slot)}
                             className={`rounded-lg py-1.5 text-xs font-semibold transition ${
                               isBooked
                                 ? 'cursor-not-allowed bg-red-500/20 text-red-300 line-through'
+                                : isPast
+                                ? 'cursor-not-allowed bg-slate-900/70 text-slate-500 line-through'
                                 : isChosen
                                 ? 'bg-emerald-500 text-slate-950'
                                 : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
