@@ -82,7 +82,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const { isAdmin } = useAuth();
   const { showToast } = useToast();
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'businesses' | 'users' | 'payments'>('overview');
+  const [activeTab, setActiveTab] = useState<
+    'overview' | 'businesses' | 'users' | 'payments'
+  >('overview');
   const [userFilter, setUserFilter] = useState<'all' | 'player' | 'facility_owner'>('all');
   const [searchTerm, setSearchTerm] = useState('');
 
@@ -209,13 +211,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   const stats = useMemo(() => {
     const totalUsers = classifiedUsers.length;
-    const businessOwners = classifiedUsers.filter((u) => u.resolvedType === 'facility_owner').length;
+    const businessOwners = classifiedUsers.filter(
+      (u) => u.resolvedType === 'facility_owner'
+    ).length;
     const normalMembers = totalUsers - businessOwners;
     const totalFacilities = facilities.length;
     const activeSubscriptions = facilities.filter(
       (f) => f.subscription?.status === 'active'
     ).length;
-    const totalCollected = payments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+    const totalCollected = payments.reduce(
+      (sum, p) => sum + (Number(p.amount) || 0),
+      0
+    );
 
     return {
       totalUsers,
@@ -296,7 +303,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
         );
       }
 
-      showToast(`${facility.name || 'Tesis'} abonelik durumu "${nextStatus}" yapıldı.`, 'success');
+      showToast(
+        `${facility.name || 'Tesis'} abonelik durumu "${nextStatus}" yapıldı.`,
+        'success'
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `facilities/${facility.id}`);
     }
@@ -363,7 +373,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const handleToggleUserAccountType = async (
     targetUser: UserRecord & { resolvedType: 'player' | 'facility_owner' }
   ) => {
-    const nextType = targetUser.resolvedType === 'facility_owner' ? 'player' : 'facility_owner';
+    const nextType =
+      targetUser.resolvedType === 'facility_owner' ? 'player' : 'facility_owner';
     try {
       await setDoc(
         doc(db, 'users', targetUser.id),
@@ -462,7 +473,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
         </div>
       </div>
 
-      {/* Sayaç Kartları */}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-5">
         <div className="rounded-2xl border border-white/10 bg-[#0D1520]/85 p-4">
           <div className="text-xs text-slate-400">Toplam Üye</div>
@@ -470,11 +480,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
         </div>
         <div className="rounded-2xl border border-white/10 bg-[#0D1520]/85 p-4">
           <div className="text-xs text-slate-400">Normal Oyuncu Üye</div>
-          <div className="mt-1 text-2xl font-bold text-sky-400">{stats.normalMembers}</div>
+          <div className="mt-1 text-2xl font-bold text-sky-400">
+            {stats.normalMembers}
+          </div>
         </div>
         <div className="rounded-2xl border border-white/10 bg-[#0D1520]/85 p-4">
           <div className="text-xs text-slate-400">İşletme Sahibi</div>
-          <div className="mt-1 text-2xl font-bold text-emerald-400">{stats.businessOwners}</div>
+          <div className="mt-1 text-2xl font-bold text-emerald-400">
+            {stats.businessOwners}
+          </div>
         </div>
         <div className="rounded-2xl border border-white/10 bg-[#0D1520]/85 p-4">
           <div className="text-xs text-slate-400">Tesis / Aktif Abonman</div>
@@ -496,7 +510,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
             onSubmit={handleSaveBillingConfig}
             className="space-y-4 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5"
           >
-            <h2 className="text-base font-bold text-white">Aylık Abonman Sistemi Ayarları</h2>
+            <h2 className="text-base font-bold text-white">
+              Aylık Abonman Sistemi Ayarları
+            </h2>
             <p className="text-xs text-slate-400">
               Ücretli abonman zorunluluğunu açıp kapatabilir, varsayılan aylık ücreti ve deneme süresini belirleyebilirsiniz.
             </p>
@@ -513,7 +529,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="mb-1 block text-xs text-slate-400">Aylık Ücret (TL)</label>
+                <label className="mb-1 block text-xs text-slate-400">
+                  Aylık Ücret (TL)
+                </label>
                 <input
                   type="number"
                   min={0}
@@ -523,7 +541,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs text-slate-400">Deneme Süresi (Gün)</label>
+                <label className="mb-1 block text-xs text-slate-400">
+                  Deneme Süresi (Gün)
+                </label>
                 <input
                   type="number"
                   min={0}
@@ -547,7 +567,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
             onSubmit={handleRecordMonthlyPayment}
             className="space-y-4 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5"
           >
-            <h2 className="text-base font-bold text-white">İşletmeden Aylık Ödeme Al & Süre Uzat</h2>
+            <h2 className="text-base font-bold text-white">
+              İşletmeden Aylık Ödeme Al & Süre Uzat
+            </h2>
             <p className="text-xs text-slate-400">
               Ödeme aldığınız işletmeyi seçin; tahsilat kaydı düşülür ve abonmanı 30 gün aktif olarak güncellenir.
             </p>
@@ -594,7 +616,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
             </div>
 
             <div>
-              <label className="mb-1 block text-xs text-slate-400">Açıklama / Dekont Notu</label>
+              <label className="mb-1 block text-xs text-slate-400">
+                Açıklama / Dekont Notu
+              </label>
               <input
                 type="text"
                 value={paymentNote}
@@ -608,7 +632,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
               disabled={recordingPayment || facilities.length === 0}
               className="w-full rounded-xl bg-sky-400 px-4 py-2.5 text-sm font-bold text-slate-950 hover:bg-sky-300 disabled:opacity-60"
             >
-              {recordingPayment ? 'İşleniyor...' : 'Ödemeyi İşle ve 30 Gün Abonman Aç'}
+              {recordingPayment
+                ? 'İşleniyor...'
+                : 'Ödemeyi İşle ve 30 Gün Abonman Aç'}
             </button>
           </form>
         </div>
@@ -616,7 +642,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
       {activeTab === 'businesses' && (
         <div className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5">
-          <h2 className="text-base font-bold text-white">İşletmeler ve Abonman Durumları</h2>
+          <h2 className="text-base font-bold text-white">
+            İşletmeler ve Abonman Durumları
+          </h2>
           {facilities.length === 0 ? (
             <p className="text-xs text-slate-400">Henüz kayıtlı tesis bulunmuyor.</p>
           ) : (
@@ -638,7 +666,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
                       <div className="text-xs text-slate-400">
                         {fac.city || '-'} / {fac.district || '-'} · Vade:{' '}
                         {fac.subscription?.paidUntil
-                          ? new Date(fac.subscription.paidUntil).toLocaleDateString('tr-TR')
+                          ? new Date(fac.subscription.paidUntil).toLocaleDateString(
+                              'tr-TR'
+                            )
                           : 'Belirlenmedi'}
                       </div>
                     </div>
@@ -652,14 +682,18 @@ export const AdminView: React.FC<AdminViewProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleFacilitySubscriptionStatus(fac, 'trial_free')}
+                        onClick={() =>
+                          handleFacilitySubscriptionStatus(fac, 'trial_free')
+                        }
                         className="rounded-lg bg-slate-700 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-600"
                       >
                         Deneme
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleFacilitySubscriptionStatus(fac, 'suspended')}
+                        onClick={() =>
+                          handleFacilitySubscriptionStatus(fac, 'suspended')
+                        }
                         className="rounded-lg bg-red-500/20 px-2.5 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/30"
                       >
                         Askıya Al
@@ -681,7 +715,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 type="button"
                 onClick={() => setUserFilter('all')}
                 className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
-                  userFilter === 'all' ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-300'
+                  userFilter === 'all'
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'bg-slate-800 text-slate-300'
                 }`}
               >
                 Tümü ({stats.totalUsers})
@@ -690,7 +726,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 type="button"
                 onClick={() => setUserFilter('player')}
                 className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
-                  userFilter === 'player' ? 'bg-sky-400 text-slate-950' : 'bg-slate-800 text-slate-300'
+                  userFilter === 'player'
+                    ? 'bg-sky-400 text-slate-950'
+                    : 'bg-slate-800 text-slate-300'
                 }`}
               >
                 Normal Üyeler ({stats.normalMembers})
@@ -733,7 +771,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
                           : 'bg-sky-500/20 text-sky-300'
                       }`}
                     >
-                      {u.resolvedType === 'facility_owner' ? 'İşletme Sahibi' : 'Normal Üye'}
+                      {u.resolvedType === 'facility_owner'
+                        ? 'İşletme Sahibi'
+                        : 'Normal Üye'}
                     </span>
                   </div>
                   <div className="text-xs text-slate-400">
@@ -758,4 +798,53 @@ export const AdminView: React.FC<AdminViewProps> = ({
       )}
 
       {activeTab === 'payments' && (
-        <div
+        <div className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5">
+          <h2 className="text-base font-bold text-white">Abonman Ödeme Geçmişi</h2>
+          {payments.length === 0 ? (
+            <p className="text-xs text-slate-400">Henüz kayıtlı ödeme bulunmuyor.</p>
+          ) : (
+            <div className="space-y-2">
+              {payments.map((p) => (
+                <div
+                  key={p.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-slate-900/75 p-3 text-xs"
+                >
+                  <div>
+                    <span className="font-bold text-white">{p.facilityName}</span> ·{' '}
+                    {p.method}
+                    {p.note ? ` · ${p.note}` : ''}
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="text-slate-400">{p.createdAtLabel}</span>
+                    <span className="font-bold text-emerald-300">
+                      +{Number(p.amount).toLocaleString('tr-TR')} {p.currency}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/10 bg-[#0D1520]/70 px-4 py-3 text-xs text-slate-400">
+        <div>
+          Odalar: {rooms.length} · Turnuvalar: {tournaments.length} · Sponsorlar:{' '}
+          {sponsors.length} · Sohbet: {generalMessages.length}
+          {announcement?.title ? ` · Duyuru: ${announcement.title}` : ''}
+        </div>
+        {onOpenRoom && rooms[0]?.id && (
+          <button
+            type="button"
+            onClick={() => onOpenRoom(rooms[0].id)}
+            className="text-emerald-400 hover:underline"
+          >
+            İlk Odayı Aç
+          </button>
+        )}
+      </div>
+    </section>
+  );
+};
+
+export default AdminView;
