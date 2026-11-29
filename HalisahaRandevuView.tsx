@@ -18,6 +18,8 @@ export interface RoomPrefillPayload {
   facilityId: string;
   facilityName: string;
   cityDistrict?: string;
+  region?: string;
+  district?: string;
   matchDate: string;
   matchTime: string;
   format?: string;
@@ -77,6 +79,23 @@ interface HalisahaRandevuViewProps {
   onRequireAuth: () => void;
 }
 
+type QuickFilterType = 'all' | 'evening' | '7v7' | '8v8';
+
+function getTodayIsoDate(): string {
+  const d = new Date();
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+}
+
+function buildSlotsForFacility(fac: FacilityItem | null): string[] {
+  const start = Math.max(0, Math.min(23, Number(fac?.openHour ?? 9)));
+  const end = Math.max(start + 1, Math.min(24, Number(fac?.closeHour ?? 24)));
+  const slots: string[] = [];
+  for (let h = start; h < end; h++) {
+    slots.push(`${String(h).padStart(2, '0')}:00`);
+  }
+  return slots;
+}
+
 export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   currentUser,
   facilities: propFacilities = [],
@@ -92,15 +111,17 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   const [defaultTrialDays, setDefaultTrialDays] = useState(14);
 
   const [liveFacilities, setLiveFacilities] = useState<FacilityItem[]>(propFacilities);
+  const [allDateBookings, setAllDateBookings] = useState<BookingItem[]>([]);
   const [myBookings, setMyBookings] = useState<BookingItem[]>([]);
   const [ownerBookings, setOwnerBookings] = useState<BookingItem[]>([]);
-  const [selectedFacilitySlots, setSelectedFacilitySlots] = useState<BookingItem[]>([]);
 
-  const [cityFilter, setCityFilter] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCity, setSelectedCity] = useState<string>('ALL');
+  const [selectedDistrict, setSelectedDistrict] = useState<string>('ALL');
+  const [quickFilter, setQuickFilter] = useState<QuickFilterType>('all');
+
   const [selectedFacility, setSelectedFacility] = useState<FacilityItem | null>(null);
-  const [bookingDate, setBookingDate] = useState<string>(() =>
-    new Date().toISOString().slice(0, 10)
-  );
+  const [bookingDate, setBookingDate] = useState<string>(() => getTodayIsoDate());
   const [selectedSlot, setSelectedSlot] = useState<string>('20:00');
   const [playerPhone, setPlayerPhone] = useState<string>('');
   const [bookingNote, setBookingNote] = useState<string>('');
@@ -245,31 +266,30 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   }, [currentUser?.uid, accountType, isSuperAdmin]);
 
   useEffect(() => {
-    if (!selectedFacility?.id || !bookingDate) {
-      setSelectedFacilitySlots([]);
+    if (!bookingDate) {
+      setAllDateBookings([]);
       return;
     }
 
     const q = query(
       collection(db, 'bookings'),
-      where('facilityId', '==', selectedFacility.id),
       where('date', '==', bookingDate),
-      limit(40)
+      limit(150)
     );
     const unsub = onSnapshot(
       q,
       (snap) => {
-        setSelectedFacilitySlots(
+        setAllDateBookings(
           snap.docs.map((d) => ({
             id: d.id,
             ...(d.data() as Omit<BookingItem, 'id'>),
           }))
         );
       },
-      () => setSelectedFacilitySlots([])
+      () => setAllDateBookings([])
     );
     return () => unsub();
-  }, [selectedFacility?.id, bookingDate]);
+  }, [bookingDate]);
 
   const isFacilitySubscriptionLocked = (facility: FacilityItem): boolean => {
     const status = facility.subscription?.status || 'trial_free';
@@ -285,41 +305,121 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     return false;
   };
 
+  const getBookedSlotsForFacilityOnDate = (facilityId: string): Set<string> => {
+    const set = new Set<string>();
+    allDateBookings.forEach((b) => {
+      if (b.facilityId === facilityId && (b.status === 'pending' || b.status === 'approved')) {
+        set.add(b.timeSlot);
+      }
+    });
+    return set;
+  };
+
+  const getAvailableSlotsForFacility = (facility: FacilityItem): string[] => {
+    if (isFacilitySubscriptionLocked(facility)) return [];
+    const allSlots = buildSlotsForFacility(facility);
+    const booked = getBookedSlotsForFacilityOnDate(facility.id);
+    return allSlots.filter((slot) => {
+      if (booked.has(slot)) return false;
+      if (quickFilter === 'evening') {
+        const hour = Number(slot.split(':')[0] || 0);
+        return hour >= 19;
+      }
+      return true;
+    });
+  };
+
+  const availableCities = useMemo(() => {
+    const cities = Array.from(
+      new Set(liveFacilities.map((f) => (f.city || '').trim()).filter(Boolean))
+    );
+    return cities.sort((a, b) => a.localeCompare(b, 'tr'));
+  }, [liveFacilities]);
+
+  const availableDistricts = useMemo(() => {
+    const pool =
+      selectedCity === 'ALL'
+        ? liveFacilities
+        : liveFacilities.filter((f) => (f.city || '').trim() === selectedCity);
+    const dists = Array.from(
+      new Set(pool.map((f) => (f.district || '').trim()).filter(Boolean))
+    );
+    return dists.sort((a, b) => a.localeCompare(b, 'tr'));
+  }, [liveFacilities, selectedCity]);
+
   const myFacilities = useMemo(() => {
     if (!currentUser?.uid) return [];
     return liveFacilities.filter((f) => f.managerUid === currentUser.uid);
   }, [liveFacilities, currentUser?.uid]);
 
   const filteredFacilities = useMemo(() => {
-    const q = cityFilter.trim().toLowerCase();
-    if (!q) return liveFacilities;
-    return liveFacilities.filter(
-      (f) =>
+    const q = searchQuery.trim().toLowerCase();
+    return liveFacilities.filter((f) => {
+      if (selectedCity !== 'ALL' && (f.city || '').trim() !== selectedCity) {
+        return false;
+      }
+      if (selectedDistrict !== 'ALL' && (f.district || '').trim() !== selectedDistrict) {
+        return false;
+      }
+      if (quickFilter === '7v7' && (f.pitchFormat || '7v7') !== '7v7') {
+        return false;
+      }
+      if (quickFilter === '8v8' && (f.pitchFormat || '7v7') !== '8v8') {
+        return false;
+      }
+      if (quickFilter === 'evening') {
+        const availableEveningSlots = getAvailableSlotsForFacility(f);
+        if (availableEveningSlots.length === 0) return false;
+      }
+      if (!q) return true;
+      return (
         (f.name || '').toLowerCase().includes(q) ||
         (f.city || '').toLowerCase().includes(q) ||
-        (f.district || '').toLowerCase().includes(q)
-    );
-  }, [liveFacilities, cityFilter]);
+        (f.district || '').toLowerCase().includes(q) ||
+        (f.address || '').toLowerCase().includes(q)
+      );
+    });
+  }, [
+    liveFacilities,
+    selectedCity,
+    selectedDistrict,
+    quickFilter,
+    searchQuery,
+    allDateBookings,
+    paidBillingActive,
+  ]);
 
-  const generatedTimeSlots = useMemo(() => {
-    const start = selectedFacility?.openHour ?? 9;
-    const end = selectedFacility?.closeHour ?? 24;
-    const slots: string[] = [];
-    for (let h = start; h < end; h++) {
-      slots.push(`${String(h).padStart(2, '0')}:00`);
-    }
-    return slots;
-  }, [selectedFacility]);
+  const generatedTimeSlots = useMemo(
+    () => buildSlotsForFacility(selectedFacility),
+    [selectedFacility]
+  );
 
   const bookedHoursSet = useMemo(() => {
-    const set = new Set<string>();
-    selectedFacilitySlots.forEach((b) => {
-      if (b.status === 'pending' || b.status === 'approved') {
-        set.add(b.timeSlot);
+    if (!selectedFacility?.id) return new Set<string>();
+    return getBookedSlotsForFacilityOnDate(selectedFacility.id);
+  }, [selectedFacility?.id, allDateBookings]);
+
+  useEffect(() => {
+    if (!selectedFacility) return;
+    const latestFac = liveFacilities.find((f) => f.id === selectedFacility.id);
+    if (latestFac) {
+      setSelectedFacility(latestFac);
+    }
+  }, [liveFacilities, selectedFacility?.id]);
+
+  useEffect(() => {
+    if (!selectedFacility || isFacilitySubscriptionLocked(selectedFacility)) return;
+    const allSlots = buildSlotsForFacility(selectedFacility);
+    const booked = getBookedSlotsForFacilityOnDate(selectedFacility.id);
+    if (allSlots.length === 0) return;
+
+    if (!allSlots.includes(selectedSlot) || booked.has(selectedSlot)) {
+      const firstFree = allSlots.find((s) => !booked.has(s));
+      if (firstFree) {
+        setSelectedSlot(firstFree);
       }
-    });
-    return set;
-  }, [selectedFacilitySlots]);
+    }
+  }, [selectedFacility?.id, bookingDate, allDateBookings, paidBillingActive]);
 
   const handleCreateBooking = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -512,6 +612,8 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
       facilityId: facility.id,
       facilityName: facility.name,
       cityDistrict: [facility.city, facility.district].filter(Boolean).join(' / '),
+      region: facility.city,
+      district: facility.district,
       matchDate: date,
       matchTime: timeSlot,
       format: facility.pitchFormat || '7v7',
@@ -525,7 +627,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
         <div>
           <h1 className="text-2xl font-bold text-white">Halı Saha Randevu & İşletme Merkezi</h1>
           <p className="text-xs text-slate-400">
-            Müsait sahaları inceleyin, randevu alın ve tek tıkla maç odası kurup kadronuzu toplayın.
+            Bölge ve halı saha seçin, boş saatlere göre randevu alın ve tek tıkla maç odası kurun.
           </p>
         </div>
 
@@ -589,23 +691,110 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
       {activeTab === 'explore' && (
         <div className="grid gap-6 lg:grid-cols-12">
           <div className="space-y-4 lg:col-span-7">
-            <input
-              type="text"
-              placeholder="Şehir, ilçe veya halı saha adı ara..."
-              value={cityFilter}
-              onChange={(e) => setCityFilter(e.target.value)}
-              className="w-full rounded-xl border border-slate-700 bg-[#0D1520]/90 px-4 py-2.5 text-sm text-white placeholder-slate-400"
-            />
+            <div className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-4">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <select
+                  value={selectedCity}
+                  onChange={(e) => {
+                    setSelectedCity(e.target.value);
+                    setSelectedDistrict('ALL');
+                  }}
+                  aria-label="Şehir seç"
+                  className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2.5 text-xs font-medium text-white"
+                >
+                  <option value="ALL">Tüm Şehirler</option>
+                  {availableCities.map((city) => (
+                    <option key={city} value={city}>
+                      {city}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={selectedDistrict}
+                  onChange={(e) => setSelectedDistrict(e.target.value)}
+                  aria-label="İlçe seç"
+                  className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2.5 text-xs font-medium text-white"
+                >
+                  <option value="ALL">Tüm İlçeler</option>
+                  {availableDistricts.map((dist) => (
+                    <option key={dist} value={dist}>
+                      {dist}
+                    </option>
+                  ))}
+                </select>
+
+                <input
+                  type="date"
+                  value={bookingDate}
+                  min={getTodayIsoDate()}
+                  onChange={(e) => setBookingDate(e.target.value)}
+                  aria-label="Müsaitlik tarihi"
+                  className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2.5 text-xs font-medium text-white"
+                />
+              </div>
+
+              <input
+                type="text"
+                placeholder="Halı saha adı, semt veya cadde ara..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full rounded-xl border border-slate-700 bg-slate-900 px-4 py-2.5 text-sm text-white placeholder-slate-400"
+              />
+
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                {(
+                  [
+                    { id: 'all', label: 'Tüm Sahalar' },
+                    { id: 'evening', label: 'Akşam 19:00+ Boş' },
+                    { id: '7v7', label: '7v7 Sahalar' },
+                    { id: '8v8', label: '8v8 Sahalar' },
+                  ] as Array<{ id: QuickFilterType; label: string }>
+                ).map((chip) => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => setQuickFilter(chip.id)}
+                    className={`rounded-lg px-3 py-1.5 text-[11px] font-semibold transition ${
+                      quickFilter === chip.id
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+
+                {(selectedCity !== 'ALL' ||
+                  selectedDistrict !== 'ALL' ||
+                  quickFilter !== 'all' ||
+                  searchQuery.trim()) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCity('ALL');
+                      setSelectedDistrict('ALL');
+                      setQuickFilter('all');
+                      setSearchQuery('');
+                    }}
+                    className="ml-auto rounded-lg px-2.5 py-1 text-[11px] text-slate-400 hover:bg-slate-800 hover:text-white"
+                  >
+                    Filtreleri Sıfırla
+                  </button>
+                )}
+              </div>
+            </div>
 
             {filteredFacilities.length === 0 ? (
               <div className="rounded-2xl border border-white/10 bg-[#0D1520]/85 p-6 text-center text-sm text-slate-400">
-                Henüz listelenecek aktif tesis bulunamadı.
+                Seçilen bölge veya kriterlere uygun halı saha bulunamadı.
               </div>
             ) : (
               <div className="space-y-3">
                 {filteredFacilities.map((fac) => {
                   const locked = isFacilitySubscriptionLocked(fac);
                   const isSelected = selectedFacility?.id === fac.id;
+                  const freeCount = getAvailableSlotsForFacility(fac).length;
                   return (
                     <div
                       key={fac.id}
@@ -618,14 +807,24 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                     >
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <h3 className="text-lg font-bold text-white">{fac.name}</h3>
                             <span className="rounded-md bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
                               {fac.pitchFormat || '7v7'}
                             </span>
-                            {locked && (
+                            {locked ? (
                               <span className="rounded-md bg-red-500/20 px-2 py-0.5 text-[11px] font-semibold text-red-300">
                                 Abonman Pasif
+                              </span>
+                            ) : (
+                              <span
+                                className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                                  freeCount > 0
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : 'bg-amber-500/20 text-amber-300'
+                                }`}
+                              >
+                                {freeCount > 0 ? `${freeCount} boş saat` : 'Bugün dolu'}
                               </span>
                             )}
                           </div>
@@ -657,7 +856,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
             <div className="sticky top-20 rounded-2xl border border-white/10 bg-[#0D1520]/95 p-5">
               {!selectedFacility ? (
                 <div className="py-10 text-center text-sm text-slate-400">
-                  Sol taraftan bir halı saha seçerek müsait saatleri görüntüleyin ve randevu oluşturun.
+                  Sol taraftan bir halı saha seçerek boş saatleri görüntüleyin ve randevu oluşturun.
                 </div>
               ) : isFacilitySubscriptionLocked(selectedFacility) ? (
                 <div className="space-y-3 rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-center">
@@ -672,7 +871,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                 <form onSubmit={handleCreateBooking} className="space-y-4">
                   <div>
                     <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
-                      Seçili Saha
+                      Seçili Saha · {generatedTimeSlots.length - bookedHoursSet.size} Boş Saat
                     </span>
                     <h3 className="text-lg font-bold text-white">{selectedFacility.name}</h3>
                     <p className="text-xs text-slate-400">
@@ -686,7 +885,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                     <input
                       type="date"
                       value={bookingDate}
-                      min={new Date().toISOString().slice(0, 10)}
+                      min={getTodayIsoDate()}
                       onChange={(e) => setBookingDate(e.target.value)}
                       className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
                     />
@@ -694,7 +893,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
 
                   <div>
                     <label className="mb-1.5 block text-xs text-slate-400">
-                      Saat Seçimi (Yeşil: Müsait · Kırmızı: Dolu)
+                      Saat Seçimi (Seçili: <strong className="text-emerald-300">{selectedSlot}</strong> · Yeşil: Müsait · Kırmızı: Dolu)
                     </label>
                     <div className="grid grid-cols-4 gap-1.5">
                       {generatedTimeSlots.map((slot) => {
@@ -781,70 +980,76 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
             <p className="text-xs text-slate-400">Henüz oluşturulmuş randevunuz bulunmuyor.</p>
           ) : (
             <div className="space-y-2.5">
-              {myBookings.map((b) => (
-                <div
-                  key={b.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-900/75 p-3.5"
-                >
-                  <div>
-                    <div className="font-bold text-white">
-                      {b.facilityName}{' '}
-                      <span
-                        className={`ml-2 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                          b.status === 'approved'
-                            ? 'bg-emerald-500/20 text-emerald-300'
-                            : b.status === 'rejected' || b.status === 'cancelled'
-                            ? 'bg-red-500/20 text-red-300'
-                            : 'bg-amber-500/20 text-amber-300'
-                        }`}
-                      >
-                        {b.status === 'approved'
-                          ? 'Onaylandı'
-                          : b.status === 'rejected'
-                          ? 'Reddedildi'
-                          : b.status === 'cancelled'
-                          ? 'İptal Edildi'
-                          : 'İşletme Onayı Bekliyor'}
-                      </span>
+              {myBookings.map((b) => {
+                const matchedFac = liveFacilities.find((f) => f.id === b.facilityId);
+                return (
+                  <div
+                    key={b.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-900/75 p-3.5"
+                  >
+                    <div>
+                      <div className="font-bold text-white">
+                        {b.facilityName}{' '}
+                        <span
+                          className={`ml-2 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                            b.status === 'approved'
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : b.status === 'rejected' || b.status === 'cancelled'
+                              ? 'bg-red-500/20 text-red-300'
+                              : 'bg-amber-500/20 text-amber-300'
+                          }`}
+                        >
+                          {b.status === 'approved'
+                            ? 'Onaylandı'
+                            : b.status === 'rejected'
+                            ? 'Reddedildi'
+                            : b.status === 'cancelled'
+                            ? 'İptal Edildi'
+                            : 'İşletme Onayı Bekliyor'}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-xs text-slate-400">
+                        Tarih: <strong className="text-slate-200">{b.date}</strong> · Saat:{' '}
+                        <strong className="text-slate-200">{b.timeSlot}</strong> · Tutar:{' '}
+                        {b.totalPrice} TL
+                      </div>
                     </div>
-                    <div className="mt-1 text-xs text-slate-400">
-                      Tarih: <strong className="text-slate-200">{b.date}</strong> · Saat:{' '}
-                      <strong className="text-slate-200">{b.timeSlot}</strong> · Tutar:{' '}
-                      {b.totalPrice} TL
-                    </div>
-                  </div>
 
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleQuickCreateRoomFromBooking(
-                          {
-                            id: b.facilityId,
-                            name: b.facilityName,
-                            hourlyPrice: b.totalPrice,
-                          },
-                          b.date,
-                          b.timeSlot
-                        )
-                      }
-                      className="rounded-lg bg-sky-400 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-sky-300"
-                    >
-                      Maç Odası Kur
-                    </button>
-
-                    {b.status === 'pending' && (
+                    <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
-                        onClick={() => handleBookingDecision(b.id, 'cancelled')}
-                        className="rounded-lg bg-red-500/20 px-3 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/30"
+                        onClick={() =>
+                          handleQuickCreateRoomFromBooking(
+                            {
+                              id: b.facilityId,
+                              name: b.facilityName,
+                              city: matchedFac?.city,
+                              district: matchedFac?.district,
+                              pitchFormat: matchedFac?.pitchFormat || '7v7',
+                              hourlyPrice: b.totalPrice,
+                            },
+                            b.date,
+                            b.timeSlot
+                          )
+                        }
+                        className="rounded-lg bg-sky-400 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-sky-300"
                       >
-                        İptal Et
+                        Maç Odası Kur
                       </button>
-                    )}
+
+                      {b.status === 'pending' && (
+                        <button
+                          type="button"
+                          onClick={() => handleBookingDecision(b.id, 'cancelled')}
+                          className="rounded-lg bg-red-500/20 px-3 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/30"
+                        >
+                          İptal Et
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
