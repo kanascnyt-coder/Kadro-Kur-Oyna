@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   addDoc,
   collection,
+  deleteDoc,
   doc,
   limit,
   onSnapshot,
@@ -67,6 +68,15 @@ interface BookingItem {
   createdAtLabel?: string;
 }
 
+interface BlockedSlotItem {
+  id: string;
+  facilityId: string;
+  managerUid?: string;
+  date: string;
+  timeSlot: string;
+  reason?: string;
+}
+
 interface HalisahaRandevuViewProps {
   currentUser: {
     uid: string;
@@ -124,6 +134,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
 
   const [liveFacilities, setLiveFacilities] = useState<FacilityItem[]>(propFacilities);
   const [allDateBookings, setAllDateBookings] = useState<BookingItem[]>([]);
+  const [allDateBlockedSlots, setAllDateBlockedSlots] = useState<BlockedSlotItem[]>([]);
   const [myBookings, setMyBookings] = useState<BookingItem[]>([]);
   const [ownerBookings, setOwnerBookings] = useState<BookingItem[]>([]);
 
@@ -153,6 +164,12 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   const [facCloseHour, setFacCloseHour] = useState<number>(24);
   const [facFormat, setFacFormat] = useState('7v7');
   const [savingFacility, setSavingFacility] = useState(false);
+
+  const [blockFacilityId, setBlockFacilityId] = useState<string>('');
+  const [blockDate, setBlockDate] = useState<string>(() => getTodayIsoDate());
+  const [blockReason, setBlockReason] = useState<string>('Dış rezervasyon / Bakım');
+  const [ownerDateBlockedSlots, setOwnerDateBlockedSlots] = useState<BlockedSlotItem[]>([]);
+  const [togglingSlot, setTogglingSlot] = useState<string | null>(null);
 
   useEffect(() => {
     const unsub = onSnapshot(
@@ -280,16 +297,17 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   useEffect(() => {
     if (!bookingDate) {
       setAllDateBookings([]);
+      setAllDateBlockedSlots([]);
       return;
     }
 
-    const q = query(
+    const qBookings = query(
       collection(db, 'bookings'),
       where('date', '==', bookingDate),
       limit(150)
     );
-    const unsub = onSnapshot(
-      q,
+    const unsubBookings = onSnapshot(
+      qBookings,
       (snap) => {
         setAllDateBookings(
           snap.docs.map((d) => ({
@@ -300,8 +318,67 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
       },
       () => setAllDateBookings([])
     );
-    return () => unsub();
+
+    const qBlocked = query(
+      collection(db, 'blockedSlots'),
+      where('date', '==', bookingDate),
+      limit(200)
+    );
+    const unsubBlocked = onSnapshot(
+      qBlocked,
+      (snap) => {
+        setAllDateBlockedSlots(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<BlockedSlotItem, 'id'>),
+          }))
+        );
+      },
+      () => setAllDateBlockedSlots([])
+    );
+
+    return () => {
+      unsubBookings();
+      unsubBlocked();
+    };
   }, [bookingDate]);
+
+  useEffect(() => {
+    if (!blockDate || (accountType !== 'facility_owner' && !isSuperAdmin)) {
+      setOwnerDateBlockedSlots([]);
+      return;
+    }
+
+    const q = query(
+      collection(db, 'blockedSlots'),
+      where('date', '==', blockDate),
+      limit(200)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        setOwnerDateBlockedSlots(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<BlockedSlotItem, 'id'>),
+          }))
+        );
+      },
+      () => setOwnerDateBlockedSlots([])
+    );
+    return () => unsub();
+  }, [blockDate, accountType, isSuperAdmin]);
+
+  const myFacilities = useMemo(() => {
+    if (!currentUser?.uid) return [];
+    return liveFacilities.filter((f) => f.managerUid === currentUser.uid);
+  }, [liveFacilities, currentUser?.uid]);
+
+  useEffect(() => {
+    if (myFacilities.length > 0 && !blockFacilityId) {
+      setBlockFacilityId(myFacilities[0].id);
+    }
+  }, [myFacilities, blockFacilityId]);
 
   const isFacilitySubscriptionLocked = (facility: FacilityItem): boolean => {
     const status = facility.subscription?.status || 'trial_free';
@@ -317,11 +394,16 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     return false;
   };
 
-  const getBookedSlotsForFacilityOnDate = (facilityId: string): Set<string> => {
+  const getUnavailableSlotsForFacilityOnDate = (facilityId: string): Set<string> => {
     const set = new Set<string>();
     allDateBookings.forEach((b) => {
       if (b.facilityId === facilityId && (b.status === 'pending' || b.status === 'approved')) {
         set.add(b.timeSlot);
+      }
+    });
+    allDateBlockedSlots.forEach((bs) => {
+      if (bs.facilityId === facilityId) {
+        set.add(bs.timeSlot);
       }
     });
     return set;
@@ -330,9 +412,9 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   const getAvailableSlotsForFacility = (facility: FacilityItem): string[] => {
     if (isFacilitySubscriptionLocked(facility)) return [];
     const allSlots = buildSlotsForFacility(facility);
-    const booked = getBookedSlotsForFacilityOnDate(facility.id);
+    const unavailable = getUnavailableSlotsForFacilityOnDate(facility.id);
     return allSlots.filter((slot) => {
-      if (booked.has(slot)) return false;
+      if (unavailable.has(slot)) return false;
       if (isSlotPastForDate(slot, bookingDate)) return false;
       if (quickFilter === 'evening') {
         const hour = Number(slot.split(':')[0] || 0);
@@ -340,11 +422,6 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
       }
       return true;
     });
-  };
-
-  const getEarliestAvailableSlot = (facility: FacilityItem): string | null => {
-    const slots = getAvailableSlotsForFacility(facility);
-    return slots.length > 0 ? slots[0] : null;
   };
 
   const availableCities = useMemo(() => {
@@ -364,11 +441,6 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     );
     return dists.sort((a, b) => a.localeCompare(b, 'tr'));
   }, [liveFacilities, selectedCity]);
-
-  const myFacilities = useMemo(() => {
-    if (!currentUser?.uid) return [];
-    return liveFacilities.filter((f) => f.managerUid === currentUser.uid);
-  }, [liveFacilities, currentUser?.uid]);
 
   const filteredFacilities = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -404,6 +476,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     quickFilter,
     searchQuery,
     allDateBookings,
+    allDateBlockedSlots,
     bookingDate,
     paidBillingActive,
   ]);
@@ -415,8 +488,29 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
 
   const bookedHoursSet = useMemo(() => {
     if (!selectedFacility?.id) return new Set<string>();
-    return getBookedSlotsForFacilityOnDate(selectedFacility.id);
-  }, [selectedFacility?.id, allDateBookings]);
+    return getUnavailableSlotsForFacilityOnDate(selectedFacility.id);
+  }, [selectedFacility?.id, allDateBookings, allDateBlockedSlots]);
+
+  const selectedBlockFacility = useMemo(
+    () => myFacilities.find((f) => f.id === blockFacilityId) || myFacilities[0] || null,
+    [myFacilities, blockFacilityId]
+  );
+
+  const blockFacilitySlots = useMemo(
+    () => buildSlotsForFacility(selectedBlockFacility),
+    [selectedBlockFacility]
+  );
+
+  const blockedSetForOwnerFacility = useMemo(() => {
+    const set = new Set<string>();
+    if (!selectedBlockFacility?.id) return set;
+    ownerDateBlockedSlots.forEach((bs) => {
+      if (bs.facilityId === selectedBlockFacility.id) {
+        set.add(bs.timeSlot);
+      }
+    });
+    return set;
+  }, [ownerDateBlockedSlots, selectedBlockFacility?.id]);
 
   useEffect(() => {
     if (!selectedFacility) return;
@@ -429,21 +523,67 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   useEffect(() => {
     if (!selectedFacility || isFacilitySubscriptionLocked(selectedFacility)) return;
     const allSlots = buildSlotsForFacility(selectedFacility);
-    const booked = getBookedSlotsForFacilityOnDate(selectedFacility.id);
+    const unavailable = getUnavailableSlotsForFacilityOnDate(selectedFacility.id);
     if (allSlots.length === 0) return;
 
     const isCurrentUnavailable =
       !allSlots.includes(selectedSlot) ||
-      booked.has(selectedSlot) ||
+      unavailable.has(selectedSlot) ||
       isSlotPastForDate(selectedSlot, bookingDate);
 
     if (isCurrentUnavailable) {
-      const firstFree = allSlots.find((s) => !booked.has(s) && !isSlotPastForDate(s, bookingDate));
+      const firstFree = allSlots.find(
+        (s) => !unavailable.has(s) && !isSlotPastForDate(s, bookingDate)
+      );
       if (firstFree) {
         setSelectedSlot(firstFree);
       }
     }
-  }, [selectedFacility?.id, bookingDate, allDateBookings, paidBillingActive]);
+  }, [
+    selectedFacility?.id,
+    bookingDate,
+    allDateBookings,
+    allDateBlockedSlots,
+    paidBillingActive,
+  ]);
+
+  const handleToggleBlockSlot = async (slot: string) => {
+    if (!currentUser || !selectedBlockFacility) return;
+    const docId = `${selectedBlockFacility.id}_${blockDate}_${slot}`;
+    const isAlreadyBlocked = blockedSetForOwnerFacility.has(slot);
+    setTogglingSlot(slot);
+    setFeedbackMsg(null);
+    try {
+      if (isAlreadyBlocked) {
+        await deleteDoc(doc(db, 'blockedSlots', docId));
+        setFeedbackMsg({
+          type: 'ok',
+          text: `${selectedBlockFacility.name} · ${blockDate} ${slot} saati yeniden açıldı.`,
+        });
+      } else {
+        await setDoc(doc(db, 'blockedSlots', docId), {
+          facilityId: selectedBlockFacility.id,
+          managerUid: currentUser.uid,
+          date: blockDate,
+          timeSlot: slot,
+          reason: blockReason.trim() || 'İşletme tarafından kapatıldı',
+          createdAt: serverTimestamp(),
+        });
+        setFeedbackMsg({
+          type: 'ok',
+          text: `${selectedBlockFacility.name} · ${blockDate} ${slot} saati kilitlendi.`,
+        });
+      }
+    } catch (err) {
+      console.error(err);
+      setFeedbackMsg({
+        type: 'err',
+        text: 'Saat kilitleme/açma işlemi sırasında hata oluştu.',
+      });
+    } finally {
+      setTogglingSlot(null);
+    }
+  };
 
   const handleCreateBooking = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -535,7 +675,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
         });
         setFeedbackMsg({ type: 'ok', text: 'Tesis bilgileri güncellendi.' });
       } else {
-        await addDoc(collection(db, 'facilities'), {
+        const createdRef = await addDoc(collection(db, 'facilities'), {
           name: facName.trim(),
           city: facCity.trim(),
           district: facDistrict.trim(),
@@ -555,6 +695,10 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
           },
           createdAt: serverTimestamp(),
         });
+
+        if (!blockFacilityId) {
+          setBlockFacilityId(createdRef.id);
+        }
 
         await setDoc(
           doc(db, 'users', currentUser.uid),
@@ -965,7 +1109,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                     <label className="mb-1.5 block text-xs text-slate-400">
                       Saat Seçimi (Seçili:{' '}
                       <strong className="text-emerald-300">{selectedSlot}</strong> · Yeşil: Müsait
-                      · Kırmızı: Dolu)
+                      · Kırmızı: Dolu/Kapalı)
                     </label>
                     <div className="grid grid-cols-4 gap-1.5">
                       {generatedTimeSlots.map((slot) => {
@@ -1133,6 +1277,82 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
 
       {activeTab === 'owner_panel' && (accountType === 'facility_owner' || isSuperAdmin) && (
         <div className="space-y-6">
+          <div className="space-y-4 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-white">
+                  Manuel Saat Kapatma / Bloklama
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Bakım, turnuva veya telefonla alınan rezervasyonlarda saatlere tıklayarak kilitleyin veya açın.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={selectedBlockFacility?.id || ''}
+                  onChange={(e) => setBlockFacilityId(e.target.value)}
+                  aria-label="Bloklanacak tesis seç"
+                  className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-white"
+                >
+                  {myFacilities.map((fac) => (
+                    <option key={fac.id} value={fac.id}>
+                      {fac.name}
+                    </option>
+                  ))}
+                </select>
+
+                <input
+                  type="date"
+                  value={blockDate}
+                  min={getTodayIsoDate()}
+                  onChange={(e) => setBlockDate(e.target.value)}
+                  aria-label="Bloklama tarihi"
+                  className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-white"
+                />
+
+                <input
+                  type="text"
+                  value={blockReason}
+                  onChange={(e) => setBlockReason(e.target.value)}
+                  placeholder="Sebep (Bakım, Turnuva vb.)"
+                  className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                />
+              </div>
+            </div>
+
+            {!selectedBlockFacility ? (
+              <p className="text-xs text-slate-400">
+                Önce en az bir tesis eklemelisiniz.
+              </p>
+            ) : (
+              <div className="grid grid-cols-3 gap-2 sm:grid-cols-6 md:grid-cols-8">
+                {blockFacilitySlots.map((slot) => {
+                  const isBlocked = blockedSetForOwnerFacility.has(slot);
+                  const isBusy = togglingSlot === slot;
+                  return (
+                    <button
+                      key={slot}
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleToggleBlockSlot(slot)}
+                      className={`rounded-xl border px-2.5 py-2 text-xs font-semibold transition ${
+                        isBlocked
+                          ? 'border-red-500/40 bg-red-500/20 text-red-200 hover:bg-red-500/30'
+                          : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
+                      }`}
+                    >
+                      <div>{slot}</div>
+                      <div className="mt-0.5 text-[10px] opacity-85">
+                        {isBusy ? '...' : isBlocked ? 'Kilitli (Aç)' : 'Açık (Kilitle)'}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           <div className="grid gap-6 lg:grid-cols-12">
             <div className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5 lg:col-span-6">
               <h2 className="text-base font-bold text-white">Tesislerim & Abonman Durumu</h2>
