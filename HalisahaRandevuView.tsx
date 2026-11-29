@@ -61,6 +61,11 @@ interface FacilityDoc {
   openHour?: number;
   closeHour?: number;
   pitchFormat?: string;
+  surfaceType?: string;
+  isIndoor?: boolean;
+  hasShower?: boolean;
+  hasParking?: boolean;
+  mapsUrl?: string;
   photos?: string[];
   isActive?: boolean;
   subscriptionActive?: boolean;
@@ -88,6 +93,8 @@ interface BookingDoc {
   timeSlot: string;
   status: 'pending' | 'approved' | 'rejected' | 'cancelled';
   totalPrice?: number;
+  bookingType?: 'single' | 'weekly_subscription';
+  weeks?: number;
 }
 
 interface PlayerCardDoc {
@@ -226,10 +233,16 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   const [inviteLink, setInviteLink] = useState('');
   const [creatingRoom, setCreatingRoom] = useState(false);
 
-  // Halı Saha Filtreleri
+  // Halı Saha Filtreleri & Haftalık Abonelik / Randevu
   const [selectedCity, setSelectedCity] = useState('ALL');
   const [selectedDistrict, setSelectedDistrict] = useState('ALL');
   const [selectedFormatFilter, setSelectedFormatFilter] = useState('ALL');
+  const [indoorOnlyFilter, setIndoorOnlyFilter] = useState(false);
+  const [bookingFacility, setBookingFacility] = useState<FacilityDoc | null>(null);
+  const [bookingDate, setBookingDate] = useState(() => getTodayIso());
+  const [bookingSlot, setBookingSlot] = useState('21:00-22:00');
+  const [bookingType, setBookingType] = useState<'single' | 'weekly_subscription'>('single');
+  const [submittingBooking, setSubmittingBooking] = useState(false);
 
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
@@ -458,6 +471,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
         (f.pitchFormat || '7v7') !== selectedFormatFilter
       )
         return false;
+      if (indoorOnlyFilter && !f.isIndoor) return false;
       if (!q) return true;
       return (
         (f.name || '').toLowerCase().includes(q) ||
@@ -470,6 +484,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     selectedCity,
     selectedDistrict,
     selectedFormatFilter,
+    indoorOnlyFilter,
     globalSearch,
   ]);
 
@@ -560,6 +575,51 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     }
   };
 
+  const handleCreateBookingOrSubscription = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bookingFacility) return;
+    if (!currentUser) {
+      triggerAuth('login');
+      return;
+    }
+
+    const weeks = bookingType === 'weekly_subscription' ? 4 : 1;
+    const hourly = Number(bookingFacility.hourlyPrice || 0);
+    const totalPrice = hourly * weeks;
+
+    setSubmittingBooking(true);
+    try {
+      await addDoc(collection(db, 'bookings'), {
+        facilityId: bookingFacility.id,
+        facilityName: bookingFacility.name,
+        userUid: currentUser.uid,
+        userName: currentUser.displayName || currentUser.email || 'Oyuncu',
+        date: bookingDate,
+        timeSlot: bookingSlot,
+        bookingType,
+        weeks,
+        totalPrice,
+        status: 'pending',
+        createdAt: serverTimestamp(),
+      });
+
+      setBanner({
+        type: 'ok',
+        text:
+          bookingType === 'weekly_subscription'
+            ? `${bookingFacility.name} için 4 haftalık sabit abonelik talebi oluşturuldu!`
+            : `${bookingFacility.name} için randevu talebi oluşturuldu!`,
+      });
+      setBookingFacility(null);
+      if (onSelectFacility) onSelectFacility(bookingFacility.id);
+    } catch (err) {
+      console.error(err);
+      setBanner({ type: 'err', text: 'Randevu/abonelik talebi kaydedilemedi.' });
+    } finally {
+      setSubmittingBooking(false);
+    }
+  };
+
   const handleMarkAllRead = async () => {
     const unread = notifications.filter((n) => !n.read);
     if (!unread.length) return;
@@ -604,7 +664,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
       <div className="pointer-events-none fixed inset-0 z-0 bg-[radial-gradient(circle_at_15%_10%,rgba(16,185,129,0.14),transparent_42%),radial-gradient(circle_at_85%_15%,rgba(14,165,233,0.10),transparent_40%),linear-gradient(180deg,#060910_0%,#080D17_100%)]" />
 
       <div className="relative z-10 flex min-h-screen">
-        {/* SOL KENAR MENÜ (1. ve 3. Referans Görsel Tarzı) */}
+        {/* SOL KENAR MENÜ */}
         <aside
           className={`fixed inset-y-0 left-0 z-40 flex w-64 flex-col justify-between border-r border-white/10 bg-[#070B14]/95 px-3.5 py-4 backdrop-blur-xl transition-transform lg:static lg:translate-x-0 ${
             sidebarOpenMobile ? 'translate-x-0' : '-translate-x-full'
@@ -765,7 +825,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
 
         {/* SAĞ ANA İÇERİK ALANI */}
         <div className="flex min-w-0 flex-1 flex-col">
-          {/* ÜST ÇUBUK: ARAMA + BİLDİRİM + PROFİL (1. ve 3. Görsel) */}
+          {/* ÜST ÇUBUK */}
           <header className="sticky top-0 z-30 border-b border-white/10 bg-[#070B14]/85 backdrop-blur-xl">
             <div className="mx-auto flex max-w-[1400px] items-center justify-between gap-3 px-4 py-3">
               <div className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -1002,7 +1062,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
               </section>
             ) : (
               <>
-                {/* 1. HERO BANNER (1. Görseldeki Yatay Görsel Kart Havası) */}
+                {/* 1. HERO BANNER */}
                 <section className="overflow-hidden rounded-3xl border border-emerald-400/20 bg-gradient-to-r from-[#0B172A] via-[#0C1D24] to-[#081518] p-6 sm:p-8">
                   <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-center">
                     <div className="max-w-2xl space-y-2.5">
@@ -1020,7 +1080,6 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                       </p>
                     </div>
 
-                    {/* Canlı 4 Stat Kutusu */}
                     <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-2">
                       <div className="rounded-2xl border border-white/10 bg-[#070C15]/80 px-4 py-3">
                         <div className="text-[11px] text-slate-400">Aktif Oyuncu</div>
@@ -1048,7 +1107,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                   </div>
                 </section>
 
-                {/* 2. OYUN LOBİSİ HIZLI İŞLEM KARTLARI (2. Referans Görsel Tarzı) */}
+                {/* 2. OYUN LOBİSİ HIZLI İŞLEM KARTLARI */}
                 <section
                   aria-label="Hızlı işlem modları"
                   className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5"
@@ -1137,7 +1196,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                   </button>
                 </section>
 
-                {/* HIZLI 7v7 MAÇ OLUŞTURMA PANELİ (Açılır) */}
+                {/* HIZLI 7v7 MAÇ OLUŞTURMA PANELİ */}
                 {showCreateModal && (
                   <section className="rounded-3xl border border-emerald-400/35 bg-[#0B1220] p-5">
                     <div className="mb-3 flex items-center justify-between">
@@ -1214,7 +1273,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                   </section>
                 )}
 
-                {/* 3. AKTİF MAÇ ODALARI (1. Görseldeki 2 Sütunlu Kart Izgarası + Mobil Yatay Kaydırma) */}
+                {/* 3. AKTİF MAÇ ODALARI */}
                 <section
                   id="aktif-mac-odalari"
                   className="space-y-3 rounded-3xl border border-white/10 bg-[#0B1220]/85 p-5"
@@ -1318,7 +1377,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                   )}
                 </section>
 
-                {/* 4. ALT İKİ SÜTUNLU DASHBOARD: TURNUVA & KİŞİSEL İSTATİSTİK (2. ve 3. Görsel) */}
+                {/* 4. ALT İKİ SÜTUNLU DASHBOARD: TURNUVA & KİŞİSEL İSTATİSTİK */}
                 <div className="grid gap-5 lg:grid-cols-12">
                   <section
                     id="turnuva-merkezi"
@@ -1389,7 +1448,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                     )}
                   </section>
 
-                  {/* KİŞİSEL KULLANICI MERKEZİ (Yalnızca Giriş Yapan Kullanıcıya Özel) */}
+                  {/* KİŞİSEL KULLANICI MERKEZİ */}
                   <section
                     id="kisisel-merkez"
                     className="space-y-3 rounded-3xl border border-white/10 bg-[#0B1220]/85 p-5 lg:col-span-5"
@@ -1443,7 +1502,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                   </section>
                 </div>
 
-                {/* 5. HALI SAHA KEŞFET */}
+                {/* 5. HALI SAHA KEŞFET + DETAYLAR + HAFTALIK ABONELİK */}
                 <section
                   id="halisaha-kesfet"
                   className="space-y-4 rounded-3xl border border-white/10 bg-[#0B1220]/85 p-5"
@@ -1452,10 +1511,21 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                     <div>
                       <h2 className="text-base font-black text-white">Halı Saha Keşfet</h2>
                       <p className="text-xs text-slate-400">
-                        Yayındaki tesisleri filtrele ve randevu akışına geç.
+                        Saha özelliklerini incele, tek seferlik randevu veya 4 haftalık sabit abonelik oluştur.
                       </p>
                     </div>
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setIndoorOnlyFilter((p) => !p)}
+                        className={`rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                          indoorOnlyFilter
+                            ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
+                            : 'border-slate-700 bg-slate-900 text-slate-300'
+                        }`}
+                      >
+                        Kapalı Saha
+                      </button>
                       <select
                         value={selectedCity}
                         onChange={(e) => {
@@ -1511,46 +1581,93 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                         const closeH = String(fac.closeHour ?? 24).padStart(2, '0');
                         const photo =
                           fac.photos && fac.photos.length > 0 ? fac.photos[0] : '';
+                        const mapsHref =
+                          fac.mapsUrl ||
+                          `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                            `${fac.name} ${fac.district || ''} ${fac.city || ''}`
+                          )}`;
 
                         return (
                           <div
                             key={fac.id}
-                            onClick={() => {
-                              if (onSelectFacility) onSelectFacility(fac.id);
-                              else goSection('booking');
-                            }}
-                            className="cursor-pointer overflow-hidden rounded-2xl border border-white/10 bg-[#080D17] transition hover:-translate-y-0.5 hover:border-emerald-400/40"
+                            className="flex flex-col justify-between overflow-hidden rounded-2xl border border-white/10 bg-[#080D17] transition hover:border-emerald-400/40"
                           >
-                            {photo ? (
-                              <img
-                                src={photo}
-                                alt={fac.name}
-                                className="h-32 w-full object-cover"
-                              />
-                            ) : (
-                              <div className="flex h-24 w-full items-center justify-center bg-gradient-to-r from-emerald-950/70 to-slate-900 text-xs font-bold text-emerald-300">
-                                {fac.pitchFormat || '7v7'} · {openH}:00 - {closeH}:00
+                            <div>
+                              {photo ? (
+                                <img
+                                  src={photo}
+                                  alt={fac.name}
+                                  className="h-32 w-full object-cover"
+                                />
+                              ) : (
+                                <div className="flex h-24 w-full items-center justify-center bg-gradient-to-r from-emerald-950/70 to-slate-900 text-xs font-bold text-emerald-300">
+                                  {fac.pitchFormat || '7v7'} · {openH}:00 - {closeH}:00
+                                </div>
+                              )}
+                              <div className="space-y-2 p-4">
+                                <div className="flex items-start justify-between gap-2">
+                                  <h3 className="text-sm font-extrabold text-white">
+                                    {fac.name}
+                                  </h3>
+                                  <span className="shrink-0 rounded-lg bg-emerald-500/15 px-2 py-0.5 text-xs font-black text-emerald-300">
+                                    {Number(fac.hourlyPrice || 0).toLocaleString('tr-TR')} TL/sa
+                                  </span>
+                                </div>
+                                <div className="text-xs text-slate-400">
+                                  {[fac.city, fac.district].filter(Boolean).join(' / ') ||
+                                    'Konum belirtilmedi'}
+                                </div>
+
+                                <div className="flex flex-wrap gap-1.5 pt-0.5 text-[10px] font-bold">
+                                  <span className="rounded bg-slate-900 px-2 py-0.5 text-slate-200">
+                                    {fac.isIndoor ? 'Kapalı Saha' : 'Açık Saha'}
+                                  </span>
+                                  {fac.surfaceType && (
+                                    <span className="rounded bg-slate-900 px-2 py-0.5 text-emerald-300">
+                                      {fac.surfaceType}
+                                    </span>
+                                  )}
+                                  {fac.hasShower && (
+                                    <span className="rounded bg-slate-900 px-2 py-0.5 text-sky-300">
+                                      Duş
+                                    </span>
+                                  )}
+                                  {fac.hasParking && (
+                                    <span className="rounded bg-slate-900 px-2 py-0.5 text-amber-300">
+                                      Otopark
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex justify-between pt-1 text-[11px] text-slate-300">
+                                  <span>Format: {fac.pitchFormat || '7v7'}</span>
+                                  <span>
+                                    Saat: {openH}:00 - {closeH}:00
+                                  </span>
+                                </div>
                               </div>
-                            )}
-                            <div className="space-y-1.5 p-4">
-                              <div className="flex items-start justify-between gap-2">
-                                <h3 className="text-sm font-extrabold text-white">
-                                  {fac.name}
-                                </h3>
-                                <span className="shrink-0 rounded-lg bg-emerald-500/15 px-2 py-0.5 text-xs font-black text-emerald-300">
-                                  {Number(fac.hourlyPrice || 0).toLocaleString('tr-TR')} TL/sa
-                                </span>
-                              </div>
-                              <div className="text-xs text-slate-400">
-                                {[fac.city, fac.district].filter(Boolean).join(' / ') ||
-                                  'Konum belirtilmedi'}
-                              </div>
-                              <div className="flex justify-between pt-1 text-[11px] text-slate-300">
-                                <span>Format: {fac.pitchFormat || '7v7'}</span>
-                                <span>
-                                  Saat: {openH}:00 - {closeH}:00
-                                </span>
-                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 border-t border-white/10 px-4 py-3">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!currentUser) return triggerAuth('login');
+                                  setBookingType('single');
+                                  setBookingFacility(fac);
+                                }}
+                                className="flex-1 rounded-xl bg-emerald-500 py-2 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                              >
+                                Randevu / Abonelik
+                              </button>
+                              <a
+                                href={mapsHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="rounded-xl border border-white/15 bg-slate-900 px-3 py-2 text-xs font-bold text-slate-200 hover:border-emerald-400/40"
+                              >
+                                Harita
+                              </a>
                             </div>
                           </div>
                         );
@@ -1563,6 +1680,112 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
           </main>
         </div>
       </div>
+
+      {/* Tek Seferlik Randevu & 4 Haftalık Sabit Abonelik Modalı */}
+      {bookingFacility && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
+          <form
+            onSubmit={handleCreateBookingOrSubscription}
+            className="w-full max-w-md space-y-4 rounded-3xl border border-emerald-400/30 bg-[#0B1220] p-6"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-black text-white">{bookingFacility.name}</h3>
+                <p className="text-xs text-slate-400">
+                  {[bookingFacility.city, bookingFacility.district].filter(Boolean).join(' / ')} ·{' '}
+                  {Number(bookingFacility.hourlyPrice || 0).toLocaleString('tr-TR')} TL/sa
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBookingFacility(null)}
+                className="rounded-lg bg-white/10 px-2.5 py-1 text-xs font-bold text-white"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setBookingType('single')}
+                className={`rounded-xl border py-2 text-xs font-extrabold ${
+                  bookingType === 'single'
+                    ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
+                    : 'border-white/10 bg-slate-900 text-slate-400'
+                }`}
+              >
+                Tek Seferlik Maç
+              </button>
+              <button
+                type="button"
+                onClick={() => setBookingType('weekly_subscription')}
+                className={`rounded-xl border py-2 text-xs font-extrabold ${
+                  bookingType === 'weekly_subscription'
+                    ? 'border-amber-400 bg-amber-400/20 text-amber-200'
+                    : 'border-white/10 bg-slate-900 text-slate-400'
+                }`}
+              >
+                Haftalık Sabit (4 Hafta)
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">Başlangıç Tarihi</label>
+                <input
+                  type="date"
+                  required
+                  value={bookingDate}
+                  onChange={(e) => setBookingDate(e.target.value)}
+                  className="w-full rounded-xl border border-white/15 bg-[#070B14] px-3 py-2 text-xs text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">Saat Dilimi</label>
+                <select
+                  value={bookingSlot}
+                  onChange={(e) => setBookingSlot(e.target.value)}
+                  className="w-full rounded-xl border border-white/15 bg-[#070B14] px-3 py-2 text-xs text-white"
+                >
+                  <option value="19:00-20:00">19:00 - 20:00</option>
+                  <option value="20:00-21:00">20:00 - 21:00</option>
+                  <option value="21:00-22:00">21:00 - 22:00</option>
+                  <option value="22:00-23:00">22:00 - 23:00</option>
+                  <option value="23:00-00:00">23:00 - 00:00</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-white/10 bg-[#070B14] p-3 text-xs flex items-center justify-between">
+              <span className="text-slate-400">
+                {bookingType === 'weekly_subscription'
+                  ? '4 Haftalık Tahmini Tutar:'
+                  : 'Tek Maç Tutarı:'}
+              </span>
+              <span className="font-black text-emerald-300">
+                {(
+                  Number(bookingFacility.hourlyPrice || 0) *
+                  (bookingType === 'weekly_subscription' ? 4 : 1)
+                ).toLocaleString('tr-TR')}{' '}
+                TL
+              </span>
+            </div>
+
+            <button
+              type="submit"
+              disabled={submittingBooking}
+              className="w-full rounded-xl bg-emerald-500 py-2.5 text-xs font-black text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
+            >
+              {submittingBooking
+                ? 'Gönderiliyor...'
+                : bookingType === 'weekly_subscription'
+                ? '4 Haftalık Abonelik Talebi Gönder'
+                : 'Randevu Talebi Gönder'}
+            </button>
+          </form>
+        </div>
+      )}
     </div>
   );
 };
