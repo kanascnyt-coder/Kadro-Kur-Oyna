@@ -39,6 +39,9 @@ export interface FacilityItem {
   closeHour: number;
   pitchFormat?: string;
   features?: string[];
+  photos?: string[];
+  description?: string;
+  isActive?: boolean;
   managerUid?: string;
   managerEmail?: string;
   subscription?: {
@@ -85,6 +88,17 @@ interface ExistingRoomRef {
   startTime?: string;
 }
 
+interface BusinessProfileData {
+  ownerName: string;
+  businessName: string;
+  phone: string;
+  email: string;
+  city: string;
+  district: string;
+  address: string;
+  verified: boolean;
+}
+
 interface HalisahaRandevuViewProps {
   currentUser: {
     uid: string;
@@ -99,6 +113,34 @@ interface HalisahaRandevuViewProps {
 
 type QuickFilterType = 'all' | 'evening' | '7v7' | '8v8';
 type SortOptionType = 'default' | 'cheapest' | 'most_free' | 'earliest_free';
+type OwnerMenuKey =
+  | 'overview'
+  | 'calendar'
+  | 'bookings'
+  | 'facilities'
+  | 'pricing'
+  | 'customers'
+  | 'finance'
+  | 'campaigns'
+  | 'staff'
+  | 'reports'
+  | 'notifications'
+  | 'settings';
+
+const OWNER_MENU_ITEMS: Array<{ key: OwnerMenuKey; label: string; badge?: string }> = [
+  { key: 'overview', label: '1. Genel Bakış' },
+  { key: 'calendar', label: '2. Rezervasyon Takvimi' },
+  { key: 'bookings', label: '3. Rezervasyon Yönetimi' },
+  { key: 'facilities', label: '4. Halı Sahalarım' },
+  { key: 'pricing', label: '5. Saat ve Fiyat Yönetimi' },
+  { key: 'customers', label: '6. Müşteriler' },
+  { key: 'finance', label: '7. Finans ve Ödemeler' },
+  { key: 'campaigns', label: '8. Kampanyalar' },
+  { key: 'staff', label: '9. Personel Yönetimi' },
+  { key: 'reports', label: '10. Raporlar ve İstatistikler' },
+  { key: 'notifications', label: '11. Bildirimler' },
+  { key: 'settings', label: '12. İşletme Ayarları' },
+];
 
 function getTodayIsoDate(): string {
   const d = new Date();
@@ -184,12 +226,26 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   onRequireAuth,
 }) => {
   const [activeTab, setActiveTab] = useState<'explore' | 'my_bookings' | 'owner_panel'>('explore');
+  const [ownerSection, setOwnerSection] = useState<OwnerMenuKey>('overview');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [autoRedirectedOwner, setAutoRedirectedOwner] = useState(false);
 
   const [accountType, setAccountType] = useState<'player' | 'facility_owner'>('player');
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [paidBillingActive, setPaidBillingActive] = useState(false);
   const [defaultMonthlyFee, setDefaultMonthlyFee] = useState(1500);
   const [defaultTrialDays, setDefaultTrialDays] = useState(14);
+
+  const [businessProfile, setBusinessProfile] = useState<BusinessProfileData>({
+    ownerName: '',
+    businessName: '',
+    phone: '',
+    email: '',
+    city: 'İstanbul',
+    district: '',
+    address: '',
+    verified: false,
+  });
 
   const [liveFacilities, setLiveFacilities] = useState<FacilityItem[]>(propFacilities);
   const [liveRooms, setLiveRooms] = useState<ExistingRoomRef[]>([]);
@@ -224,6 +280,10 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   const [facOpenHour, setFacOpenHour] = useState<number>(9);
   const [facCloseHour, setFacCloseHour] = useState<number>(24);
   const [facFormat, setFacFormat] = useState('7v7');
+  const [facActive, setFacActive] = useState<boolean>(true);
+  const [facDescription, setFacDescription] = useState('');
+  const [facFeaturesText, setFacFeaturesText] = useState('Kafeterya, Soyunma Odası, Otopark');
+  const [facPhotosText, setFacPhotosText] = useState('');
   const [savingFacility, setSavingFacility] = useState(false);
 
   const [blockFacilityId, setBlockFacilityId] = useState<string>('');
@@ -256,6 +316,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     if (!currentUser?.uid) {
       setAccountType('player');
       setIsSuperAdmin(false);
+      setAutoRedirectedOwner(false);
       return;
     }
 
@@ -267,24 +328,50 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
             accountType?: string;
             role?: string;
             isAdmin?: boolean;
+            displayName?: string;
             facilityName?: string;
+            businessName?: string;
             phone?: string;
+            email?: string;
+            city?: string;
+            district?: string;
+            address?: string;
+            verified?: boolean;
+            businessVerified?: boolean;
           };
           const isOwner =
             data.accountType === 'facility_owner' ||
             data.role === 'facility_owner' ||
-            Boolean(data.facilityName);
+            Boolean(data.facilityName || data.businessName);
           setAccountType(isOwner ? 'facility_owner' : 'player');
           setIsSuperAdmin(Boolean(data.isAdmin || data.role === 'admin'));
+
+          setBusinessProfile({
+            ownerName: data.displayName || currentUser.displayName || '',
+            businessName: data.businessName || data.facilityName || '',
+            phone: data.phone || '',
+            email: data.email || currentUser.email || '',
+            city: data.city || 'İstanbul',
+            district: data.district || '',
+            address: data.address || '',
+            verified: Boolean(data.verified || data.businessVerified),
+          });
+
           if (data.phone) {
             setPlayerPhone((prev) => prev || data.phone || '');
+          }
+
+          if (isOwner && !autoRedirectedOwner) {
+            setActiveTab('owner_panel');
+            setOwnerSection('overview');
+            setAutoRedirectedOwner(true);
           }
         }
       },
       () => {}
     );
     return () => unsub();
-  }, [currentUser?.uid]);
+  }, [currentUser?.uid, currentUser?.displayName, currentUser?.email, autoRedirectedOwner]);
 
   useEffect(() => {
     const unsub = onSnapshot(
@@ -360,7 +447,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     const q = query(
       collection(db, 'bookings'),
       where('managerUid', '==', currentUser.uid),
-      limit(100)
+      limit(150)
     );
     const unsub = onSnapshot(
       q,
@@ -463,6 +550,53 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     }
   }, [myFacilities, blockFacilityId]);
 
+  const overviewStats = useMemo(() => {
+    const today = getTodayIsoDate();
+    const currentMonthPrefix = today.slice(0, 7);
+
+    const todayBookings = ownerBookings.filter(
+      (b) => b.date === today && b.status !== 'cancelled' && b.status !== 'rejected'
+    );
+    const todayRevenue = todayBookings
+      .filter((b) => b.status === 'approved')
+      .reduce((acc, b) => acc + (Number(b.totalPrice) || 0), 0);
+
+    const pendingCount = ownerBookings.filter((b) => b.status === 'pending').length;
+
+    const monthlyRevenue = ownerBookings
+      .filter(
+        (b) =>
+          (b.date || '').startsWith(currentMonthPrefix) && b.status === 'approved'
+      )
+      .reduce((acc, b) => acc + (Number(b.totalPrice) || 0), 0);
+
+    const activeFacs = myFacilities.filter((f) => f.isActive !== false);
+    const totalSlotsToday = activeFacs.reduce(
+      (acc, f) => acc + buildSlotsForFacility(f).length,
+      0
+    );
+
+    const occupiedTodayCount = todayBookings.length;
+    const blockedTodayCount = ownerDateBlockedSlots.filter((bs) =>
+      activeFacs.some((f) => f.id === bs.facilityId)
+    ).length;
+
+    const busySlots = Math.min(totalSlotsToday, occupiedTodayCount + blockedTodayCount);
+    const freeSlots = Math.max(0, totalSlotsToday - busySlots);
+    const occupancyRate =
+      totalSlotsToday > 0 ? Math.round((busySlots / totalSlotsToday) * 100) : 0;
+
+    return {
+      todayBookingsCount: todayBookings.length,
+      todayRevenue,
+      pendingCount,
+      freeSlots,
+      busySlots,
+      occupancyRate,
+      monthlyRevenue,
+    };
+  }, [ownerBookings, myFacilities, ownerDateBlockedSlots]);
+
   const findRoomForBooking = (booking: BookingItem): ExistingRoomRef | null => {
     const normFac = (booking.facilityName || '').trim().toLowerCase();
     return (
@@ -486,6 +620,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   };
 
   const isFacilitySubscriptionLocked = (facility: FacilityItem): boolean => {
+    if (facility.isActive === false) return true;
     const status = facility.subscription?.status || 'trial_free';
     if (status === 'suspended') return true;
     if (!paidBillingActive) return false;
@@ -531,16 +666,22 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
 
   const availableCities = useMemo(() => {
     const cities = Array.from(
-      new Set(liveFacilities.map((f) => (f.city || '').trim()).filter(Boolean))
+      new Set(
+        liveFacilities
+          .filter((f) => f.isActive !== false)
+          .map((f) => (f.city || '').trim())
+          .filter(Boolean)
+      )
     );
     return cities.sort((a, b) => a.localeCompare(b, 'tr'));
   }, [liveFacilities]);
 
   const availableDistricts = useMemo(() => {
-    const pool =
-      selectedCity === 'ALL'
-        ? liveFacilities
-        : liveFacilities.filter((f) => (f.city || '').trim() === selectedCity);
+    const pool = liveFacilities.filter((f) => {
+      if (f.isActive === false) return false;
+      if (selectedCity === 'ALL') return true;
+      return (f.city || '').trim() === selectedCity;
+    });
     const dists = Array.from(
       new Set(pool.map((f) => (f.district || '').trim()).filter(Boolean))
     );
@@ -550,6 +691,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   const filteredFacilities = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = liveFacilities.filter((f) => {
+      if (f.isActive === false) return false;
       if (selectedCity !== 'ALL' && (f.city || '').trim() !== selectedCity) {
         return false;
       }
@@ -718,7 +860,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     if (isFacilitySubscriptionLocked(selectedFacility)) {
       setFeedbackMsg({
         type: 'err',
-        text: 'Bu tesisin abonman süresi dolduğu için şu an yeni randevu alınamıyor.',
+        text: 'Bu tesisin abonman süresi dolduğu veya pasif olduğu için yeni randevu alınamıyor.',
       });
       return;
     }
@@ -772,7 +914,22 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
       onRequireAuth();
       return;
     }
-    if (!facName.trim() || !facDistrict.trim()) return;
+    if (!facName.trim() || !facDistrict.trim()) {
+      setFeedbackMsg({
+        type: 'err',
+        text: 'Lütfen tesis adı ve ilçe bilgisini eksiksiz doldurun.',
+      });
+      return;
+    }
+
+    const parsedFeatures = facFeaturesText
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const parsedPhotos = facPhotosText
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean);
 
     setSavingFacility(true);
     setFeedbackMsg(null);
@@ -780,31 +937,29 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
       const trialEnd = new Date();
       trialEnd.setDate(trialEnd.getDate() + defaultTrialDays);
 
+      const payload = {
+        name: facName.trim(),
+        city: facCity.trim() || 'İstanbul',
+        district: facDistrict.trim(),
+        address: facAddress.trim(),
+        phone: facPhone.trim(),
+        hourlyPrice: Number(facPrice) || 0,
+        openHour: Number(facOpenHour) || 9,
+        closeHour: Number(facCloseHour) || 24,
+        pitchFormat: facFormat,
+        isActive: facActive,
+        description: facDescription.trim(),
+        features: parsedFeatures,
+        photos: parsedPhotos,
+        updatedAt: serverTimestamp(),
+      };
+
       if (editingFacilityId) {
-        await updateDoc(doc(db, 'facilities', editingFacilityId), {
-          name: facName.trim(),
-          city: facCity.trim(),
-          district: facDistrict.trim(),
-          address: facAddress.trim(),
-          phone: facPhone.trim(),
-          hourlyPrice: Number(facPrice) || 0,
-          openHour: Number(facOpenHour) || 9,
-          closeHour: Number(facCloseHour) || 24,
-          pitchFormat: facFormat,
-          updatedAt: serverTimestamp(),
-        });
+        await updateDoc(doc(db, 'facilities', editingFacilityId), payload);
         setFeedbackMsg({ type: 'ok', text: 'Tesis bilgileri güncellendi.' });
       } else {
         const createdRef = await addDoc(collection(db, 'facilities'), {
-          name: facName.trim(),
-          city: facCity.trim(),
-          district: facDistrict.trim(),
-          address: facAddress.trim(),
-          phone: facPhone.trim(),
-          hourlyPrice: Number(facPrice) || 0,
-          openHour: Number(facOpenHour) || 9,
-          closeHour: Number(facCloseHour) || 24,
-          pitchFormat: facFormat,
+          ...payload,
           managerUid: currentUser.uid,
           managerEmail: currentUser.email || '',
           subscription: {
@@ -825,7 +980,8 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
           {
             accountType: 'facility_owner',
             role: 'facility_owner',
-            facilityName: facName.trim(),
+            facilityName: businessProfile.businessName || facName.trim(),
+            businessName: businessProfile.businessName || facName.trim(),
             updatedAt: serverTimestamp(),
           },
           { merge: true }
@@ -838,6 +994,8 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
       setFacName('');
       setFacDistrict('');
       setFacAddress('');
+      setFacDescription('');
+      setFacPhotosText('');
     } catch (err) {
       console.error(err);
       setFeedbackMsg({ type: 'err', text: 'Tesis kaydedilirken hata oluştu.' });
@@ -857,6 +1015,56 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     setFacOpenHour(fac.openHour ?? 9);
     setFacCloseHour(fac.closeHour ?? 24);
     setFacFormat(fac.pitchFormat || '7v7');
+    setFacActive(fac.isActive !== false);
+    setFacDescription(fac.description || '');
+    setFacFeaturesText((fac.features || []).join(', '));
+    setFacPhotosText((fac.photos || []).join('\n'));
+    setOwnerSection('facilities');
+  };
+
+  const handleToggleFacilityActive = async (fac: FacilityItem) => {
+    const nextActive = fac.isActive === false ? true : false;
+    try {
+      await updateDoc(doc(db, 'facilities', fac.id), {
+        isActive: nextActive,
+        updatedAt: serverTimestamp(),
+      });
+      setFeedbackMsg({
+        type: 'ok',
+        text: `${fac.name} tesisi ${nextActive ? 'aktif hale getirildi' : 'pasife alındı'}.`,
+      });
+    } catch (err) {
+      console.error(err);
+      setFeedbackMsg({ type: 'err', text: 'Tesis durumu güncellenemedi.' });
+    }
+  };
+
+  const handleSaveBusinessProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser?.uid) return;
+    try {
+      await setDoc(
+        doc(db, 'users', currentUser.uid),
+        {
+          accountType: 'facility_owner',
+          role: 'facility_owner',
+          displayName: businessProfile.ownerName.trim(),
+          businessName: businessProfile.businessName.trim(),
+          facilityName: businessProfile.businessName.trim(),
+          phone: businessProfile.phone.trim(),
+          email: businessProfile.email.trim() || currentUser.email || '',
+          city: businessProfile.city.trim(),
+          district: businessProfile.district.trim(),
+          address: businessProfile.address.trim(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      setFeedbackMsg({ type: 'ok', text: 'İşletme profil bilgileri kaydedildi.' });
+    } catch (err) {
+      console.error(err);
+      setFeedbackMsg({ type: 'err', text: 'İşletme profili kaydedilirken hata oluştu.' });
+    }
   };
 
   const handleBookingDecision = async (
@@ -941,13 +1149,37 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     });
   };
 
+  const hasOwnerAccess = accountType === 'facility_owner' || isSuperAdmin;
+  const pendingOwnerCount = ownerBookings.filter((b) => b.status === 'pending').length;
+
   return (
     <div className="space-y-6 text-slate-100">
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/10 bg-[#0D1520]/95 p-5">
         <div>
-          <h1 className="text-2xl font-bold text-white">Halı Saha Randevu & İşletme Merkezi</h1>
-          <p className="text-xs text-slate-400">
-            Bölge ve halı saha seçin, boş saatlere göre randevu alın ve tek tıkla maç odası kurun.
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-bold text-white">
+              {activeTab === 'owner_panel' && businessProfile.businessName
+                ? businessProfile.businessName
+                : 'Halı Saha Randevu & İşletme Merkezi'}
+            </h1>
+            {hasOwnerAccess && (
+              <span
+                className={`rounded-md px-2.5 py-0.5 text-[11px] font-semibold ${
+                  businessProfile.verified
+                    ? 'border border-emerald-400/35 bg-emerald-500/15 text-emerald-300'
+                    : 'border border-amber-400/35 bg-amber-500/15 text-amber-300'
+                }`}
+              >
+                {businessProfile.verified ? 'Doğrulanmış İşletme' : 'İşletme Hesabı'}
+              </span>
+            )}
+          </div>
+          <p className="mt-1 text-xs text-slate-400">
+            {activeTab === 'owner_panel'
+              ? `${businessProfile.ownerName || 'İşletme Sahibi'} · ${
+                  businessProfile.city
+                } / ${businessProfile.district || 'Tüm İlçeler'}`
+              : 'Bölge ve halı saha seçin, boş saatlere göre randevu alın ve tek tıkla maç odası kurun.'}
           </p>
         </div>
 
@@ -961,7 +1193,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                 : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
             }`}
           >
-            Sahalar & Randevu Al ({liveFacilities.length})
+            Sahalar & Randevu Al ({liveFacilities.filter((f) => f.isActive !== false).length})
           </button>
 
           <button
@@ -979,18 +1211,17 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
             Randevularım ({myBookings.length})
           </button>
 
-          {(accountType === 'facility_owner' || isSuperAdmin) && (
+          {hasOwnerAccess && (
             <button
               type="button"
               onClick={() => setActiveTab('owner_panel')}
               className={`rounded-xl px-4 py-2 text-xs font-semibold transition ${
                 activeTab === 'owner_panel'
-                  ? 'bg-amber-400 text-slate-950'
-                  : 'border border-amber-400/30 bg-amber-500/20 text-amber-300 hover:bg-amber-500/30'
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'border border-emerald-400/35 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
               }`}
             >
-              İşletme Yönetim Paneli (
-              {ownerBookings.filter((b) => b.status === 'pending').length} Bekleyen)
+              İşletme Yönetim Paneli ({pendingOwnerCount} Bekleyen)
             </button>
           )}
         </div>
@@ -1131,6 +1362,8 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                   const availableSlots = getAvailableSlotsForFacility(fac);
                   const freeCount = availableSlots.length;
                   const earliestSlot = availableSlots[0] || null;
+                  const firstPhoto = fac.photos && fac.photos.length > 0 ? fac.photos[0] : '';
+
                   return (
                     <div
                       key={fac.id}
@@ -1146,44 +1379,65 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                           : 'border-white/10 bg-[#0D1520]/85 hover:border-white/25'
                       }`}
                     >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="text-lg font-bold text-white">{fac.name}</h3>
-                            <span className="rounded-md bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
-                              {fac.pitchFormat || '7v7'}
-                            </span>
-                            {locked ? (
-                              <span className="rounded-md bg-red-500/20 px-2 py-0.5 text-[11px] font-semibold text-red-300">
-                                Abonman Pasif
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="flex items-start gap-3">
+                          {firstPhoto && (
+                            <img
+                              src={firstPhoto}
+                              alt={fac.name}
+                              className="h-16 w-20 shrink-0 rounded-xl border border-white/10 object-cover"
+                            />
+                          )}
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="text-lg font-bold text-white">{fac.name}</h3>
+                              <span className="rounded-md bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
+                                {fac.pitchFormat || '7v7'}
                               </span>
-                            ) : (
-                              <>
-                                <span
-                                  className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                                    freeCount > 0
-                                      ? 'bg-emerald-500/20 text-emerald-300'
-                                      : 'bg-amber-500/20 text-amber-300'
-                                  }`}
-                                >
-                                  {freeCount > 0 ? `${freeCount} boş saat` : 'Bugün dolu'}
+                              {locked ? (
+                                <span className="rounded-md bg-red-500/20 px-2 py-0.5 text-[11px] font-semibold text-red-300">
+                                  Abonman Pasif
                                 </span>
-                                {earliestSlot && (
-                                  <span className="rounded-md border border-sky-400/30 bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-300">
-                                    İlk boş: {earliestSlot}
+                              ) : (
+                                <>
+                                  <span
+                                    className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                                      freeCount > 0
+                                        ? 'bg-emerald-500/20 text-emerald-300'
+                                        : 'bg-amber-500/20 text-amber-300'
+                                    }`}
+                                  >
+                                    {freeCount > 0 ? `${freeCount} boş saat` : 'Bugün dolu'}
                                   </span>
-                                )}
-                              </>
+                                  {earliestSlot && (
+                                    <span className="rounded-md border border-sky-400/30 bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-300">
+                                      İlk boş: {earliestSlot}
+                                    </span>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                            <p className="mt-1 text-xs text-slate-400">
+                              {fac.city} / {fac.district}
+                              {fac.address ? ` · ${fac.address}` : ''}
+                            </p>
+                            <p className="mt-1 text-xs text-slate-400">
+                              Çalışma Saatleri: {String(fac.openHour ?? 9).padStart(2, '0')}:00 -{' '}
+                              {String(fac.closeHour ?? 24).padStart(2, '0')}:00
+                            </p>
+                            {fac.features && fac.features.length > 0 && (
+                              <div className="mt-2 flex flex-wrap gap-1">
+                                {fac.features.slice(0, 4).map((feat) => (
+                                  <span
+                                    key={feat}
+                                    className="rounded bg-slate-800/90 px-2 py-0.5 text-[10px] text-slate-300"
+                                  >
+                                    {feat}
+                                  </span>
+                                ))}
+                              </div>
                             )}
                           </div>
-                          <p className="mt-1 text-xs text-slate-400">
-                            {fac.city} / {fac.district}
-                            {fac.address ? ` · ${fac.address}` : ''}
-                          </p>
-                          <p className="mt-1 text-xs text-slate-400">
-                            Çalışma Saatleri: {String(fac.openHour ?? 9).padStart(2, '0')}:00 -{' '}
-                            {String(fac.closeHour ?? 24).padStart(2, '0')}:00
-                          </p>
                         </div>
 
                         <div className="text-right">
@@ -1212,7 +1466,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                     Randevu Alımına Kapalı Tesis
                   </h3>
                   <p className="text-xs text-red-200/80">
-                    Bu tesisin aylık abonman süresi dolduğu için sistem üzerinden yeni randevu alınamamaktadır.
+                    Bu tesisin abonman süresi dolduğu veya pasif olduğu için yeni randevu alınamıyor.
                   </p>
                 </div>
               ) : (
@@ -1226,6 +1480,11 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                       {selectedFacility.city} / {selectedFacility.district} ·{' '}
                       {selectedFacility.hourlyPrice} TL / Saat
                     </p>
+                    {selectedFacility.description && (
+                      <p className="mt-1 text-xs text-slate-400">
+                        {selectedFacility.description}
+                      </p>
+                    )}
                   </div>
 
                   <div>
@@ -1445,349 +1704,799 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
         </div>
       )}
 
-      {activeTab === 'owner_panel' && (accountType === 'facility_owner' || isSuperAdmin) && (
-        <div className="space-y-6">
-          <div className="space-y-4 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-base font-bold text-white">
-                  Manuel Saat Kapatma / Bloklama
-                </h2>
-                <p className="text-xs text-slate-400">
-                  Bakım, turnuva veya telefonla alınan rezervasyonlarda saatlere tıklayarak kilitleyin veya açın.
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  value={selectedBlockFacility?.id || ''}
-                  onChange={(e) => setBlockFacilityId(e.target.value)}
-                  aria-label="Bloklanacak tesis seç"
-                  className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-white"
-                >
-                  {myFacilities.map((fac) => (
-                    <option key={fac.id} value={fac.id}>
-                      {fac.name}
-                    </option>
-                  ))}
-                </select>
-
-                <input
-                  type="date"
-                  value={blockDate}
-                  min={getTodayIsoDate()}
-                  onChange={(e) => setBlockDate(e.target.value)}
-                  aria-label="Bloklama tarihi"
-                  className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-white"
-                />
-
-                <input
-                  type="text"
-                  value={blockReason}
-                  onChange={(e) => setBlockReason(e.target.value)}
-                  placeholder="Sebep (Bakım, Turnuva vb.)"
-                  className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
-                />
-              </div>
+      {activeTab === 'owner_panel' && hasOwnerAccess && (
+        <div className="grid gap-6 lg:grid-cols-12">
+          <aside className="lg:col-span-3">
+            <div className="flex items-center justify-between rounded-2xl border border-white/10 bg-[#0D1520]/95 p-3 lg:hidden">
+              <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">
+                İşletme Menüsü
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen((prev) => !prev)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white"
+              >
+                {mobileMenuOpen ? 'Menüyü Kapat' : 'Menüyü Aç'}
+              </button>
             </div>
 
-            {!selectedBlockFacility ? (
-              <p className="text-xs text-slate-400">Önce en az bir tesis eklemelisiniz.</p>
-            ) : (
-              <div className="grid grid-cols-3 gap-2 sm:grid-cols-6 md:grid-cols-8">
-                {blockFacilitySlots.map((slot) => {
-                  const isBlocked = blockedSetForOwnerFacility.has(slot);
-                  const isBusy = togglingSlot === slot;
-                  return (
-                    <button
-                      key={slot}
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => handleToggleBlockSlot(slot)}
-                      className={`rounded-xl border px-2.5 py-2 text-xs font-semibold transition ${
-                        isBlocked
-                          ? 'border-red-500/40 bg-red-500/20 text-red-200 hover:bg-red-500/30'
-                          : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
-                      }`}
-                    >
-                      <div>{slot}</div>
-                      <div className="mt-0.5 text-[10px] opacity-85">
-                        {isBusy ? '...' : isBlocked ? 'Kilitli (Aç)' : 'Açık (Kilitle)'}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          <div className="grid gap-6 lg:grid-cols-12">
-            <div className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5 lg:col-span-6">
-              <h2 className="text-base font-bold text-white">Tesislerim & Abonman Durumu</h2>
-              {myFacilities.length === 0 ? (
-                <p className="text-xs text-slate-400">
-                  Henüz kayıtlı tesisiniz yok. Sağdaki formdan ilk halı sahanızı ekleyin.
-                </p>
-              ) : (
-                <div className="space-y-3">
-                  {myFacilities.map((fac) => {
-                    const locked = isFacilitySubscriptionLocked(fac);
-                    return (
-                      <div
-                        key={fac.id}
-                        className="space-y-2 rounded-xl border border-white/10 bg-slate-900/80 p-3.5"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <div className="font-bold text-white">{fac.name}</div>
-                            <div className="text-xs text-slate-400">
-                              {fac.city} / {fac.district} · {fac.hourlyPrice} TL/saat ·{' '}
-                              {fac.pitchFormat || '7v7'}
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleEditFacilityClick(fac)}
-                            className="rounded-lg bg-slate-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-600"
-                          >
-                            Düzenle
-                          </button>
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-950/60 px-3 py-2 text-xs">
-                          <span>
-                            Abonman Durumu:{' '}
-                            <strong className={locked ? 'text-red-400' : 'text-emerald-400'}>
-                              {fac.subscription?.status || 'trial_free'}
-                            </strong>
-                          </span>
-                          <span className="text-slate-400">
-                            Bitiş Tarihi:{' '}
-                            {fac.subscription?.paidUntil
-                              ? new Date(fac.subscription.paidUntil).toLocaleDateString('tr-TR')
-                              : 'Tanımlanmadı'}
-                          </span>
-                        </div>
-
-                        {locked && (
-                          <div className="rounded-lg border border-red-500/40 bg-red-500/15 px-3 py-2 text-xs font-semibold text-red-200">
-                            Abonman süreniz doldu, yenilemek için yöneticiyle iletişime geçin.
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            <form
-              onSubmit={handleSaveFacility}
-              className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5 lg:col-span-6"
+            <nav
+              aria-label="İşletme Yönetim Menüsü"
+              className={`mt-2 space-y-1 rounded-2xl border border-white/10 bg-[#0D1520]/95 p-3 lg:sticky lg:top-20 lg:mt-0 lg:block ${
+                mobileMenuOpen ? 'block' : 'hidden'
+              }`}
             >
-              <div className="flex items-center justify-between">
-                <h2 className="text-base font-bold text-white">
-                  {editingFacilityId ? 'Tesis Bilgilerini Güncelle' : 'Yeni Halı Saha Ekle'}
-                </h2>
-                {editingFacilityId && (
+              {OWNER_MENU_ITEMS.map((item) => {
+                const isActive = ownerSection === item.key;
+                return (
                   <button
+                    key={item.key}
                     type="button"
                     onClick={() => {
-                      setEditingFacilityId(null);
-                      setFacName('');
+                      setOwnerSection(item.key);
+                      setMobileMenuOpen(false);
                     }}
-                    className="text-xs text-slate-400 hover:text-white"
+                    className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-left text-xs font-semibold transition ${
+                      isActive
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+                    }`}
                   >
-                    Vazgeç
+                    <span>{item.label}</span>
+                    {item.key === 'bookings' && pendingOwnerCount > 0 && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          isActive
+                            ? 'bg-slate-950 text-emerald-300'
+                            : 'bg-amber-500/20 text-amber-300'
+                        }`}
+                      >
+                        {pendingOwnerCount}
+                      </span>
+                    )}
                   </button>
-                )}
-              </div>
+                );
+              })}
+            </nav>
+          </aside>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs text-slate-400">Tesis / Saha Adı</label>
-                  <input
-                    type="text"
-                    required
-                    value={facName}
-                    onChange={(e) => setFacName(e.target.value)}
-                    placeholder="Örn: Arena Çatalca Halı Saha"
-                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
-                  />
+          <div className="space-y-6 lg:col-span-9">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <div className="rounded-2xl border border-white/10 bg-[#0D1520]/95 p-4">
+                <div className="text-[11px] text-slate-400">Bugünkü Rezervasyon</div>
+                <div className="mt-1 text-2xl font-extrabold text-white">
+                  {overviewStats.todayBookingsCount}
                 </div>
-                <div>
-                  <label className="mb-1 block text-xs text-slate-400">Saha Formatı</label>
-                  <select
-                    value={facFormat}
-                    onChange={(e) => setFacFormat(e.target.value)}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
-                  >
-                    <option value="6v6">6v6 (12 Kişilik)</option>
-                    <option value="7v7">7v7 (14 Kişilik)</option>
-                    <option value="8v8">8v8 (16 Kişilik)</option>
-                  </select>
+                <div className="mt-1 text-[11px] text-emerald-400">
+                  Bekleyen: {overviewStats.pendingCount}
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="mb-1 block text-xs text-slate-400">Şehir</label>
-                  <input
-                    type="text"
-                    required
-                    value={facCity}
-                    onChange={(e) => setFacCity(e.target.value)}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
-                  />
+              <div className="rounded-2xl border border-white/10 bg-[#0D1520]/95 p-4">
+                <div className="text-[11px] text-slate-400">Bugünkü Toplam Ciro</div>
+                <div className="mt-1 text-2xl font-extrabold text-emerald-400">
+                  {overviewStats.todayRevenue.toLocaleString('tr-TR')} TL
                 </div>
-                <div>
-                  <label className="mb-1 block text-xs text-slate-400">İlçe</label>
-                  <input
-                    type="text"
-                    required
-                    value={facDistrict}
-                    onChange={(e) => setFacDistrict(e.target.value)}
-                    placeholder="Örn: Çatalca"
-                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
-                  />
+                <div className="mt-1 text-[11px] text-slate-400">
+                  Aylık Ciro: {overviewStats.monthlyRevenue.toLocaleString('tr-TR')} TL
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="mb-1 block text-xs text-slate-400">Saatlik Ücret (TL)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    required
-                    value={facPrice}
-                    onChange={(e) => setFacPrice(Number(e.target.value))}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
-                  />
+              <div className="rounded-2xl border border-white/10 bg-[#0D1520]/95 p-4">
+                <div className="text-[11px] text-slate-400">Bugün Boş / Dolu Saat</div>
+                <div className="mt-1 text-2xl font-extrabold text-white">
+                  {overviewStats.freeSlots}{' '}
+                  <span className="text-sm font-semibold text-slate-400">
+                    / {overviewStats.busySlots} dolu
+                  </span>
                 </div>
-                <div>
-                  <label className="mb-1 block text-xs text-slate-400">Açılış Saati</label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={23}
-                    value={facOpenHour}
-                    onChange={(e) => setFacOpenHour(Number(e.target.value))}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs text-slate-400">Kapanış Saati</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={24}
-                    value={facCloseHour}
-                    onChange={(e) => setFacCloseHour(Number(e.target.value))}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
-                  />
+                <div className="mt-1 text-[11px] text-sky-300">
+                  Günlük Doluluk: %{overviewStats.occupancyRate}
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs text-slate-400">Tesis Telefonu</label>
-                  <input
-                    type="tel"
-                    value={facPhone}
-                    onChange={(e) => setFacPhone(e.target.value)}
-                    placeholder="05XX XXX XX XX"
-                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
-                  />
+              <div className="rounded-2xl border border-white/10 bg-[#0D1520]/95 p-4">
+                <div className="text-[11px] text-slate-400">Aktif Tesis Sayısı</div>
+                <div className="mt-1 text-2xl font-extrabold text-white">
+                  {myFacilities.filter((f) => f.isActive !== false).length}{' '}
+                  <span className="text-sm font-semibold text-slate-400">
+                    / {myFacilities.length} toplam
+                  </span>
                 </div>
-                <div>
-                  <label className="mb-1 block text-xs text-slate-400">Açık Adres</label>
-                  <input
-                    type="text"
-                    value={facAddress}
-                    onChange={(e) => setFacAddress(e.target.value)}
-                    placeholder="Mahalle, Cadde..."
-                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
-                  />
+                <div className="mt-1 text-[11px] text-slate-400">
+                  {businessProfile.verified ? 'Doğrulanmış Hesap' : 'Onay / Profil Açık'}
                 </div>
               </div>
+            </div>
 
-              <button
-                type="submit"
-                disabled={savingFacility}
-                className="w-full rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
-              >
-                {savingFacility
-                  ? 'Kaydediliyor...'
-                  : editingFacilityId
-                  ? 'Değişiklikleri Kaydet'
-                  : 'Halı Sahayı Kaydet ve Yayınla'}
-              </button>
-            </form>
-          </div>
-
-          <div className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5">
-            <h2 className="text-base font-bold text-white">Gelen Randevu Talepleri</h2>
-            {ownerBookings.length === 0 ? (
-              <p className="text-xs text-slate-400">Tesislerinize gelen henüz bir randevu talebi yok.</p>
-            ) : (
-              <div className="space-y-2.5">
-                {ownerBookings.map((b) => (
-                  <div
-                    key={b.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-900/75 p-3.5"
-                  >
+            {ownerSection === 'overview' && (
+              <div className="space-y-6">
+                <div className="rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <div className="font-bold text-white">
-                        {b.facilityName} · {b.date} ({b.timeSlot}){' '}
-                        <span
-                          className={`ml-2 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                            b.status === 'approved'
-                              ? 'bg-emerald-500/20 text-emerald-300'
-                              : b.status === 'rejected' || b.status === 'cancelled'
-                              ? 'bg-red-500/20 text-red-300'
-                              : 'bg-amber-500/20 text-amber-300'
-                          }`}
-                        >
-                          {b.status === 'approved'
-                            ? 'Onaylı'
-                            : b.status === 'rejected'
-                            ? 'Reddedildi'
-                            : b.status === 'cancelled'
-                            ? 'İptal'
-                            : 'Onay Bekliyor'}
-                        </span>
-                      </div>
-                      <div className="mt-1 text-xs text-slate-400">
-                        Müşteri: <strong className="text-slate-200">{b.userName}</strong> · Tel:{' '}
-                        <strong className="text-slate-200">{b.userPhone || '-'}</strong> · Ücret:{' '}
-                        {b.totalPrice} TL
-                        {b.note ? ` · Not: ${b.note}` : ''}
+                      <h2 className="text-base font-bold text-white">
+                        İşletme Profili & Yetkili Özeti
+                      </h2>
+                      <p className="text-xs text-slate-400">
+                        Yalnızca kendi işletmenize ait tesisler, saatler ve rezervasyonlar görüntülenir.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setOwnerSection('settings')}
+                      className="rounded-xl bg-slate-800 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-slate-700"
+                    >
+                      Profili Düzenle
+                    </button>
+                  </div>
+
+                  <div className="mt-4 grid grid-cols-1 gap-3 text-xs sm:grid-cols-2 lg:grid-cols-3">
+                    <div className="rounded-xl border border-white/5 bg-slate-900/70 p-3">
+                      <span className="text-slate-400">İşletme Sahibi:</span>
+                      <div className="mt-0.5 font-semibold text-white">
+                        {businessProfile.ownerName || currentUser?.displayName || '-'}
                       </div>
                     </div>
-
-                    <div className="flex flex-wrap gap-2">
-                      {b.status !== 'approved' && (
-                        <button
-                          type="button"
-                          onClick={() => handleBookingDecision(b.id, 'approved')}
-                          className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400"
-                        >
-                          Onayla
-                        </button>
-                      )}
-                      {b.status !== 'rejected' && (
-                        <button
-                          type="button"
-                          onClick={() => handleBookingDecision(b.id, 'rejected')}
-                          className="rounded-lg bg-red-500/20 px-3 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/30"
-                        >
-                          Reddet
-                        </button>
-                      )}
+                    <div className="rounded-xl border border-white/5 bg-slate-900/70 p-3">
+                      <span className="text-slate-400">İşletme Adı:</span>
+                      <div className="mt-0.5 font-semibold text-white">
+                        {businessProfile.businessName || myFacilities[0]?.name || '-'}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-white/5 bg-slate-900/70 p-3">
+                      <span className="text-slate-400">Telefon & E-posta:</span>
+                      <div className="mt-0.5 font-semibold text-white">
+                        {businessProfile.phone || '-'} · {businessProfile.email || '-'}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-white/5 bg-slate-900/70 p-3">
+                      <span className="text-slate-400">Şehir / İlçe:</span>
+                      <div className="mt-0.5 font-semibold text-white">
+                        {businessProfile.city} / {businessProfile.district || '-'}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-white/5 bg-slate-900/70 p-3 sm:col-span-2">
+                      <span className="text-slate-400">Açık Adres:</span>
+                      <div className="mt-0.5 font-semibold text-white">
+                        {businessProfile.address || myFacilities[0]?.address || '-'}
+                      </div>
                     </div>
                   </div>
-                ))}
+                </div>
+
+                <div className="space-y-4 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-base font-bold text-white">
+                        Hızlı Saat Durumu & Manuel Kapatma
+                      </h2>
+                      <p className="text-xs text-slate-400">
+                        Seçili tesis ve tarih için boş/dolu saatleri görün veya tek tıkla kilitleyin.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={selectedBlockFacility?.id || ''}
+                        onChange={(e) => setBlockFacilityId(e.target.value)}
+                        aria-label="Bloklanacak tesis seç"
+                        className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-white"
+                      >
+                        {myFacilities.map((fac) => (
+                          <option key={fac.id} value={fac.id}>
+                            {fac.name}
+                          </option>
+                        ))}
+                      </select>
+
+                      <input
+                        type="date"
+                        value={blockDate}
+                        min={getTodayIsoDate()}
+                        onChange={(e) => setBlockDate(e.target.value)}
+                        aria-label="Bloklama tarihi"
+                        className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-white"
+                      />
+
+                      <input
+                        type="text"
+                        value={blockReason}
+                        onChange={(e) => setBlockReason(e.target.value)}
+                        placeholder="Sebep (Bakım, Turnuva vb.)"
+                        className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                      />
+                    </div>
+                  </div>
+
+                  {!selectedBlockFacility ? (
+                    <p className="text-xs text-slate-400">
+                      Önce en az bir tesis eklemelisiniz.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-3 gap-2 sm:grid-cols-6 md:grid-cols-8">
+                      {blockFacilitySlots.map((slot) => {
+                        const isBlocked = blockedSetForOwnerFacility.has(slot);
+                        const isBusy = togglingSlot === slot;
+                        return (
+                          <button
+                            key={slot}
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleToggleBlockSlot(slot)}
+                            className={`rounded-xl border px-2.5 py-2 text-xs font-semibold transition ${
+                              isBlocked
+                                ? 'border-red-500/40 bg-red-500/20 text-red-200 hover:bg-red-500/30'
+                                : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
+                            }`}
+                          >
+                            <div>{slot}</div>
+                            <div className="mt-0.5 text-[10px] opacity-85">
+                              {isBusy ? '...' : isBlocked ? 'Kilitli (Aç)' : 'Açık (Kilitle)'}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-base font-bold text-white">Son Gelen Randevular</h2>
+                    <button
+                      type="button"
+                      onClick={() => setOwnerSection('bookings')}
+                      className="text-xs font-semibold text-emerald-400 hover:underline"
+                    >
+                      Tümünü Yönet
+                    </button>
+                  </div>
+                  {ownerBookings.length === 0 ? (
+                    <p className="text-xs text-slate-400">
+                      Tesislerinize gelen henüz bir randevu talebi yok.
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {ownerBookings.slice(0, 5).map((b) => (
+                        <div
+                          key={b.id}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-900/75 p-3.5"
+                        >
+                          <div>
+                            <div className="font-bold text-white">
+                              {b.facilityName} · {b.date} ({b.timeSlot}){' '}
+                              <span
+                                className={`ml-2 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                                  b.status === 'approved'
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : b.status === 'rejected' || b.status === 'cancelled'
+                                    ? 'bg-red-500/20 text-red-300'
+                                    : 'bg-amber-500/20 text-amber-300'
+                                }`}
+                              >
+                                {b.status === 'approved'
+                                  ? 'Onaylı'
+                                  : b.status === 'rejected'
+                                  ? 'Reddedildi'
+                                  : b.status === 'cancelled'
+                                  ? 'İptal'
+                                  : 'Onay Bekliyor'}
+                              </span>
+                            </div>
+                            <div className="mt-1 text-xs text-slate-400">
+                              Müşteri: <strong className="text-slate-200">{b.userName}</strong> ·
+                              Tel: <strong className="text-slate-200">{b.userPhone || '-'}</strong> ·
+                              Ücret: {b.totalPrice} TL
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap gap-2">
+                            {b.status !== 'approved' && (
+                              <button
+                                type="button"
+                                onClick={() => handleBookingDecision(b.id, 'approved')}
+                                className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                              >
+                                Onayla
+                              </button>
+                            )}
+                            {b.status !== 'rejected' && (
+                              <button
+                                type="button"
+                                onClick={() => handleBookingDecision(b.id, 'rejected')}
+                                className="rounded-lg bg-red-500/20 px-3 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/30"
+                              >
+                                Reddet
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {ownerSection === 'facilities' && (
+              <div className="grid gap-6 xl:grid-cols-12">
+                <div className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5 xl:col-span-6">
+                  <h2 className="text-base font-bold text-white">Tesislerim & Abonman Durumu</h2>
+                  {myFacilities.length === 0 ? (
+                    <p className="text-xs text-slate-400">
+                      Henüz kayıtlı tesisiniz yok. Yan taraftaki formdan ilk halı sahanızı ekleyin.
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      {myFacilities.map((fac) => {
+                        const locked = isFacilitySubscriptionLocked(fac);
+                        const isActiveFac = fac.isActive !== false;
+                        return (
+                          <div
+                            key={fac.id}
+                            className="space-y-2.5 rounded-xl border border-white/10 bg-slate-900/80 p-3.5"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-bold text-white">{fac.name}</span>
+                                  <span
+                                    className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
+                                      isActiveFac
+                                        ? 'bg-emerald-500/20 text-emerald-300'
+                                        : 'bg-slate-700 text-slate-300'
+                                    }`}
+                                  >
+                                    {isActiveFac ? 'Aktif' : 'Pasif'}
+                                  </span>
+                                </div>
+                                <div className="mt-0.5 text-xs text-slate-400">
+                                  {fac.city} / {fac.district} · {fac.hourlyPrice} TL/saat ·{' '}
+                                  {fac.pitchFormat || '7v7'} ·{' '}
+                                  {String(fac.openHour ?? 9).padStart(2, '0')}:00 -{' '}
+                                  {String(fac.closeHour ?? 24).padStart(2, '0')}:00
+                                </div>
+                              </div>
+                              <div className="flex gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleFacilityActive(fac)}
+                                  className="rounded-lg bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                                >
+                                  {isActiveFac ? 'Pasife Al' : 'Aktif Yap'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleEditFacilityClick(fac)}
+                                  className="rounded-lg bg-emerald-500/20 px-2.5 py-1 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/30"
+                                >
+                                  Düzenle
+                                </button>
+                              </div>
+                            </div>
+
+                            {fac.description && (
+                              <p className="text-xs text-slate-300/90">{fac.description}</p>
+                            )}
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-950/60 px-3 py-2 text-xs">
+                              <span>
+                                Abonman Durumu:{' '}
+                                <strong className={locked ? 'text-red-400' : 'text-emerald-400'}>
+                                  {fac.subscription?.status || 'trial_free'}
+                                </strong>
+                              </span>
+                              <span className="text-slate-400">
+                                Bitiş Tarihi:{' '}
+                                {fac.subscription?.paidUntil
+                                  ? new Date(fac.subscription.paidUntil).toLocaleDateString('tr-TR')
+                                  : 'Tanımlanmadı'}
+                              </span>
+                            </div>
+
+                            {locked && (
+                              <div className="rounded-lg border border-red-500/40 bg-red-500/15 px-3 py-2 text-xs font-semibold text-red-200">
+                                Tesis pasif veya abonman süresi dolmuş durumda.
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <form
+                  onSubmit={handleSaveFacility}
+                  className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5 xl:col-span-6"
+                >
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-base font-bold text-white">
+                      {editingFacilityId ? 'Tesis Bilgilerini Güncelle' : 'Yeni Halı Saha Ekle'}
+                    </h2>
+                    {editingFacilityId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingFacilityId(null);
+                          setFacName('');
+                        }}
+                        className="text-xs text-slate-400 hover:text-white"
+                      >
+                        Vazgeç
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs text-slate-400">Tesis / Saha Adı</label>
+                      <input
+                        type="text"
+                        required
+                        value={facName}
+                        onChange={(e) => setFacName(e.target.value)}
+                        placeholder="Örn: Arena Çatalca Halı Saha"
+                        className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs text-slate-400">Saha Formatı</label>
+                      <select
+                        value={facFormat}
+                        onChange={(e) => setFacFormat(e.target.value)}
+                        className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                      >
+                        <option value="6v6">6v6 (12 Kişilik)</option>
+                        <option value="7v7">7v7 (14 Kişilik)</option>
+                        <option value="8v8">8v8 (16 Kişilik)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="mb-1 block text-xs text-slate-400">Şehir</label>
+                      <input
+                        type="text"
+                        required
+                        value={facCity}
+                        onChange={(e) => setFacCity(e.target.value)}
+                        className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs text-slate-400">İlçe</label>
+                      <input
+                        type="text"
+                        required
+                        value={facDistrict}
+                        onChange={(e) => setFacDistrict(e.target.value)}
+                        placeholder="Örn: Çatalca"
+                        className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-3">
+                    <div>
+                      <label className="mb-1 block text-xs text-slate-400">Saatlik Ücret (TL)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        required
+                        value={facPrice}
+                        onChange={(e) => setFacPrice(Number(e.target.value))}
+                        className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs text-slate-400">Açılış Saati</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={23}
+                        value={facOpenHour}
+                        onChange={(e) => setFacOpenHour(Number(e.target.value))}
+                        className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs text-slate-400">Kapanış Saati</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={24}
+                        value={facCloseHour}
+                        onChange={(e) => setFacCloseHour(Number(e.target.value))}
+                        className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-xs text-slate-400">Tesis Telefonu</label>
+                      <input
+                        type="tel"
+                        value={facPhone}
+                        onChange={(e) => setFacPhone(e.target.value)}
+                        placeholder="05XX XXX XX XX"
+                        className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs text-slate-400">Durum</label>
+                      <select
+                        value={facActive ? 'active' : 'passive'}
+                        onChange={(e) => setFacActive(e.target.value === 'active')}
+                        className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                      >
+                        <option value="active">Aktif (Müşterilere Açık)</option>
+                        <option value="passive">Pasif (Yayında Gizli)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-400">Açık Adres</label>
+                    <input
+                      type="text"
+                      value={facAddress}
+                      onChange={(e) => setFacAddress(e.target.value)}
+                      placeholder="Mahalle, Cadde..."
+                      className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-400">
+                      Saha Özellikleri (Virgülle ayırın)
+                    </label>
+                    <input
+                      type="text"
+                      value={facFeaturesText}
+                      onChange={(e) => setFacFeaturesText(e.target.value)}
+                      placeholder="Kafeterya, Soyunma Odası, Otopark"
+                      className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-400">
+                      Saha Fotoğraf URL'leri (Her satıra bir URL)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={facPhotosText}
+                      onChange={(e) => setFacPhotosText(e.target.value)}
+                      placeholder="https://..."
+                      className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-400">Saha Açıklaması</label>
+                    <textarea
+                      rows={2}
+                      value={facDescription}
+                      onChange={(e) => setFacDescription(e.target.value)}
+                      placeholder="Zemin kalitesi, aydınlatma, servis bilgileri..."
+                      className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={savingFacility}
+                    className="w-full rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
+                  >
+                    {savingFacility
+                      ? 'Kaydediliyor...'
+                      : editingFacilityId
+                      ? 'Değişiklikleri Kaydet'
+                      : 'Halı Sahayı Kaydet ve Yayınla'}
+                  </button>
+                </form>
+              </div>
+            )}
+
+            {ownerSection === 'bookings' && (
+              <div className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5">
+                <h2 className="text-base font-bold text-white">Gelen Randevu Talepleri</h2>
+                {ownerBookings.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    Tesislerinize gelen henüz bir randevu talebi yok.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {ownerBookings.map((b) => (
+                      <div
+                        key={b.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-900/75 p-3.5"
+                      >
+                        <div>
+                          <div className="font-bold text-white">
+                            {b.facilityName} · {b.date} ({b.timeSlot}){' '}
+                            <span
+                              className={`ml-2 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                                b.status === 'approved'
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : b.status === 'rejected' || b.status === 'cancelled'
+                                  ? 'bg-red-500/20 text-red-300'
+                                  : 'bg-amber-500/20 text-amber-300'
+                              }`}
+                            >
+                              {b.status === 'approved'
+                                ? 'Onaylı'
+                                : b.status === 'rejected'
+                                ? 'Reddedildi'
+                                : b.status === 'cancelled'
+                                ? 'İptal'
+                                : 'Onay Bekliyor'}
+                            </span>
+                          </div>
+                          <div className="mt-1 text-xs text-slate-400">
+                            Müşteri: <strong className="text-slate-200">{b.userName}</strong> · Tel:{' '}
+                            <strong className="text-slate-200">{b.userPhone || '-'}</strong> ·
+                            Ücret: {b.totalPrice} TL
+                            {b.note ? ` · Not: ${b.note}` : ''}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2">
+                          {b.status !== 'approved' && (
+                            <button
+                              type="button"
+                              onClick={() => handleBookingDecision(b.id, 'approved')}
+                              className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                            >
+                              Onayla
+                            </button>
+                          )}
+                          {b.status !== 'rejected' && (
+                            <button
+                              type="button"
+                              onClick={() => handleBookingDecision(b.id, 'rejected')}
+                              className="rounded-lg bg-red-500/20 px-3 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/30"
+                            >
+                              Reddet
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {ownerSection === 'settings' && (
+              <form
+                onSubmit={handleSaveBusinessProfile}
+                className="space-y-4 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5"
+              >
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-base font-bold text-white">İşletme Profili & Ayarlar</h2>
+                    <p className="text-xs text-slate-400">
+                      İşletme sahibi, iletişim, konum ve doğrulama bilgilerinizi yönetin.
+                    </p>
+                  </div>
+                  <span
+                    className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${
+                      businessProfile.verified
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-amber-500/20 text-amber-300'
+                    }`}
+                  >
+                    {businessProfile.verified ? 'Doğrulanmış' : 'Doğrulama Bekliyor'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-400">İşletme Sahibi Adı</label>
+                    <input
+                      type="text"
+                      value={businessProfile.ownerName}
+                      onChange={(e) =>
+                        setBusinessProfile((prev) => ({ ...prev, ownerName: e.target.value }))
+                      }
+                      className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-400">İşletme Adı</label>
+                    <input
+                      type="text"
+                      value={businessProfile.businessName}
+                      onChange={(e) =>
+                        setBusinessProfile((prev) => ({ ...prev, businessName: e.target.value }))
+                      }
+                      className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-400">Telefon Numarası</label>
+                    <input
+                      type="tel"
+                      value={businessProfile.phone}
+                      onChange={(e) =>
+                        setBusinessProfile((prev) => ({ ...prev, phone: e.target.value }))
+                      }
+                      className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-400">E-posta</label>
+                    <input
+                      type="email"
+                      value={businessProfile.email}
+                      onChange={(e) =>
+                        setBusinessProfile((prev) => ({ ...prev, email: e.target.value }))
+                      }
+                      className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-400">Şehir</label>
+                    <input
+                      type="text"
+                      value={businessProfile.city}
+                      onChange={(e) =>
+                        setBusinessProfile((prev) => ({ ...prev, city: e.target.value }))
+                      }
+                      className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-400">İlçe</label>
+                    <input
+                      type="text"
+                      value={businessProfile.district}
+                      onChange={(e) =>
+                        setBusinessProfile((prev) => ({ ...prev, district: e.target.value }))
+                      }
+                      className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs text-slate-400">İşletme Adresi</label>
+                  <input
+                    type="text"
+                    value={businessProfile.address}
+                    onChange={(e) =>
+                      setBusinessProfile((prev) => ({ ...prev, address: e.target.value }))
+                    }
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  className="rounded-xl bg-emerald-500 px-5 py-2.5 text-sm font-bold text-slate-950 hover:bg-emerald-400"
+                >
+                  İşletme Profilini Kaydet
+                </button>
+              </form>
+            )}
+
+            {![
+              'overview',
+              'facilities',
+              'bookings',
+              'settings',
+            ].includes(ownerSection) && (
+              <div className="space-y-2 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5">
+                <h2 className="text-base font-bold text-white">
+                  {OWNER_MENU_ITEMS.find((m) => m.key === ownerSection)?.label}
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Bu modülü sıradaki aşamada mevcut Firestore verileriniz ve çakışma/fiyat kurallarınızla tam aktif hale getireceğiz.
+                </p>
               </div>
             )}
           </div>
