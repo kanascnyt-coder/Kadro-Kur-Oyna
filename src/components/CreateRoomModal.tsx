@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { X } from 'lucide-react';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import {
@@ -11,13 +11,54 @@ import { useToast } from '../contexts/ToastContext';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { markPinUnlocked, randomHex, sha256Hex } from '../utils/helpers';
 
+export interface RoomPrefillData {
+  title?: string;
+  facilityName?: string;
+  region?: string;
+  district?: string;
+  matchDate?: string;
+  matchTime?: string;
+  endTime?: string;
+  format?: string;
+  pitchPrice?: number;
+  description?: string;
+}
+
 interface CreateRoomModalProps {
   open: boolean;
+  prefill?: RoomPrefillData | null;
   onClose: () => void;
   onCreated: (roomId: string) => void;
 }
 
-export function CreateRoomModal({ open, onClose, onCreated }: CreateRoomModalProps) {
+const VALID_CAPACITIES: Array<10 | 12 | 14 | 16> = [10, 12, 14, 16];
+
+function parseCapacityFromFormat(format?: string): 10 | 12 | 14 | 16 | null {
+  if (!format) return null;
+  const normalized = format.toLowerCase().replace(/\s+/g, '');
+  if (normalized.includes('5v5') || normalized.includes('10')) return 10;
+  if (normalized.includes('6v6') || normalized.includes('12')) return 12;
+  if (normalized.includes('7v7') || normalized.includes('14')) return 14;
+  if (normalized.includes('8v8') || normalized.includes('16')) return 16;
+  return null;
+}
+
+function addOneHour(timeStr: string): string {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(timeStr.trim());
+  if (!match) return '21:00';
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (!Number.isFinite(hours) || !Number.isFinite(minutes)) return '21:00';
+  const nextHour = (hours + 1) % 24;
+  return `${String(nextHour).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+}
+
+export function CreateRoomModal({
+  open,
+  prefill,
+  onClose,
+  onCreated,
+}: CreateRoomModalProps) {
   const { user, profile, isVerified } = useAuth();
   const { showToast } = useToast();
 
@@ -52,6 +93,87 @@ export function CreateRoomModal({ open, onClose, onCreated }: CreateRoomModalPro
     [region, district]
   );
   const availableFormations = FORMATIONS[capacity] || FORMATIONS[14];
+
+  useEffect(() => {
+    if (!open || !prefill) return;
+
+    if (typeof prefill.title === 'string' && prefill.title.trim()) {
+      setTitle(prefill.title.trim().slice(0, 80));
+    }
+
+    if (typeof prefill.matchDate === 'string' && prefill.matchDate.trim()) {
+      setMatchDate(prefill.matchDate.trim());
+    }
+
+    if (typeof prefill.matchTime === 'string' && prefill.matchTime.trim()) {
+      const cleanStart = prefill.matchTime.trim();
+      setStartTime(cleanStart);
+      setEndTime(
+        typeof prefill.endTime === 'string' && prefill.endTime.trim()
+          ? prefill.endTime.trim()
+          : addOneHour(cleanStart)
+      );
+    } else if (typeof prefill.endTime === 'string' && prefill.endTime.trim()) {
+      setEndTime(prefill.endTime.trim());
+    }
+
+    if (typeof prefill.pitchPrice === 'number' && Number.isFinite(prefill.pitchPrice)) {
+      setPitchPrice(Math.max(0, Math.min(200000, prefill.pitchPrice)));
+    }
+
+    if (typeof prefill.description === 'string') {
+      setDescription(prefill.description.slice(0, 300));
+    }
+
+    const parsedCap = parseCapacityFromFormat(prefill.format);
+    let nextCap: 10 | 12 | 14 | 16 = capacity;
+    if (parsedCap && VALID_CAPACITIES.includes(parsedCap)) {
+      nextCap = parsedCap;
+      setCapacity(parsedCap);
+      const firstForm = (FORMATIONS[parsedCap] || FORMATIONS[14])[0];
+      if (firstForm) {
+        setFormation(firstForm.id);
+      }
+    }
+
+    const targetRegion =
+      prefill.region && ISTANBUL_LOCATIONS[prefill.region] ? prefill.region : region;
+    const regionDistricts = Object.keys(ISTANBUL_LOCATIONS[targetRegion] || {});
+    const targetDistrict =
+      prefill.district && ISTANBUL_LOCATIONS[targetRegion]?.[prefill.district]
+        ? prefill.district
+        : regionDistricts[0] || district;
+
+    if (prefill.region && ISTANBUL_LOCATIONS[prefill.region]) {
+      setRegion(targetRegion);
+    }
+    if (prefill.district && ISTANBUL_LOCATIONS[targetRegion]?.[prefill.district]) {
+      setDistrict(targetDistrict);
+    }
+
+    if (typeof prefill.facilityName === 'string' && prefill.facilityName.trim()) {
+      const cleanFacility = prefill.facilityName.trim();
+      const distPitches = ISTANBUL_LOCATIONS[targetRegion]?.[targetDistrict] || [];
+      const matchedPitch = distPitches.find(
+        (p) => p.toLowerCase() === cleanFacility.toLowerCase()
+      );
+
+      if (matchedPitch) {
+        setPitchSel(matchedPitch);
+        setCustomPitch('');
+      } else {
+        setPitchSel('__CUSTOM__');
+        setCustomPitch(cleanFacility.slice(0, 80));
+      }
+
+      if (!prefill.title) {
+        const formatLabel = prefill.format ? ` · ${prefill.format}` : '';
+        setTitle(`${cleanFacility}${formatLabel}`.slice(0, 80));
+      }
+    } else if (parsedCap && !prefill.title) {
+      setTitle(`${nextCap / 2}v${nextCap / 2} Maç Odası`);
+    }
+  }, [open, prefill]);
 
   if (!open) return null;
 
@@ -154,6 +276,7 @@ export function CreateRoomModal({ open, onClose, onCreated }: CreateRoomModalPro
       if (hasPin) markPinUnlocked(roomId, roomPinHash);
       showToast('Maç odası başarıyla oluşturuldu!', 'success');
       setTitle('');
+      setCustomPitch('');
       setPin('');
       setDescription('');
       onClose();
@@ -400,3 +523,6 @@ export function CreateRoomModal({ open, onClose, onCreated }: CreateRoomModalPro
     </div>
   );
 }
+```[cite: 2]
+
+Randevu ekranından maç odası oluşturma butonuna bastığında alanlar otomatik geliyor mu, yoksa `HalisahaRandevuView` içinde gönderdiğimiz `prefill` objesinin alan adlarında farklı bir isimlendirme mi var?
