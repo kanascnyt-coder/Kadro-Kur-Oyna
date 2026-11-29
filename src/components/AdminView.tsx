@@ -73,6 +73,13 @@ type AdminTab =
   | 'tournaments'
   | 'announcements';
 
+function getFirebaseErrorInfo(err: unknown): string {
+  if (!err || typeof err !== 'object') return 'Bilinmeyen hata';
+  const e = err as { code?: string; message?: string };
+  if (e.code && e.message) return `${e.code} — ${e.message}`;
+  return e.code || e.message || 'Bilinmeyen hata';
+}
+
 export const AdminView: React.FC<AdminViewProps> = ({
   rooms: propRooms,
   tournaments: propTournaments,
@@ -107,6 +114,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [announcementText, setAnnouncementText] = useState('');
   const [announcementActive, setAnnouncementActive] = useState(true);
   const [savingAnnouncement, setSavingAnnouncement] = useState(false);
+  const [busyFacilityId, setBusyFacilityId] = useState<string | null>(null);
   const [statusToast, setStatusToast] = useState<{
     type: 'ok' | 'err';
     msg: string;
@@ -198,7 +206,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   const notify = (type: 'ok' | 'err', msg: string) => {
     setStatusToast({ type, msg });
-    setTimeout(() => setStatusToast(null), 3500);
+    setTimeout(() => setStatusToast(null), 5000);
   };
 
   const activeSubscriptions = useMemo(
@@ -314,24 +322,31 @@ export const AdminView: React.FC<AdminViewProps> = ({
   }, [usersList, searchQuery]);
 
   const handleToggleFacilitySubscription = async (fac: AdminFacilityRow) => {
+    setBusyFacilityId(fac.id);
     try {
-      const nextSub = !fac.subscriptionActive;
+      const nextSub = !Boolean(fac.subscriptionActive);
       await updateDoc(doc(db, 'facilities', fac.id), {
         subscriptionActive: nextSub,
-        isActive: nextSub ? true : fac.isActive,
+        isActive: nextSub ? true : fac.isActive ?? true,
         subscriptionPlan: nextSub ? fac.subscriptionPlan || 'Pro Tesis' : 'Pasif',
       });
       notify(
         'ok',
-        `${fac.name || 'Tesis'} abonelik durumu ${nextSub ? 'Aktif' : 'Beklemede'} yapıldı.`
+        `${fac.name || 'Tesis'} abonelik durumu ${nextSub ? 'Aktif' : 'Pasif'} yapıldı.`
       );
     } catch (e) {
-      console.error(e);
-      notify('err', 'Abonelik durumu güncellenemedi.');
+      console.error('handleToggleFacilitySubscription error:', e);
+      notify(
+        'err',
+        `Abonelik durumu güncellenemedi (${fac.name || fac.id}): ${getFirebaseErrorInfo(e)}`
+      );
+    } finally {
+      setBusyFacilityId(null);
     }
   };
 
   const handleToggleFacilityPublish = async (fac: AdminFacilityRow) => {
+    setBusyFacilityId(fac.id);
     try {
       const nextActive = fac.isActive === false;
       await updateDoc(doc(db, 'facilities', fac.id), {
@@ -342,8 +357,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
         `${fac.name || 'Tesis'} vitrin durumu ${nextActive ? 'Yayında' : 'Gizli'} yapıldı.`
       );
     } catch (e) {
-      console.error(e);
-      notify('err', 'Tesis yayın durumu güncellenemedi.');
+      console.error('handleToggleFacilityPublish error:', e);
+      notify(
+        'err',
+        `Tesis yayın durumu güncellenemedi: ${getFirebaseErrorInfo(e)}`
+      );
+    } finally {
+      setBusyFacilityId(null);
     }
   };
 
@@ -355,8 +375,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
       await updateDoc(doc(db, 'users', uid), patch);
       notify('ok', 'Kullanıcı rolü güncellendi.');
     } catch (e) {
-      console.error(e);
-      notify('err', 'Rol güncellenemedi.');
+      console.error('handleUpdateUserRole error:', e);
+      notify('err', `Rol güncellenemedi: ${getFirebaseErrorInfo(e)}`);
     }
   };
 
@@ -365,8 +385,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
       await updateDoc(doc(db, 'rooms', roomId), { status: 'closed' });
       notify('ok', 'Maç odası kapatıldı.');
     } catch (e) {
-      console.error(e);
-      notify('err', 'Oda kapatılamadı.');
+      console.error('handleCloseRoom error:', e);
+      notify('err', `Oda kapatılamadı: ${getFirebaseErrorInfo(e)}`);
     }
   };
 
@@ -375,8 +395,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
       await deleteDoc(doc(db, 'rooms', roomId));
       notify('ok', 'Maç odası silindi.');
     } catch (e) {
-      console.error(e);
-      notify('err', 'Oda silinemedi.');
+      console.error('handleDeleteRoom error:', e);
+      notify('err', `Oda silinemedi: ${getFirebaseErrorInfo(e)}`);
     }
   };
 
@@ -396,8 +416,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
       );
       notify('ok', 'Platform duyurusu kaydedildi.');
     } catch (err) {
-      console.error(err);
-      notify('err', 'Duyuru kaydedilemedi.');
+      console.error('handleSaveAnnouncement error:', err);
+      notify('err', `Duyuru kaydedilemedi: ${getFirebaseErrorInfo(err)}`);
     } finally {
       setSavingAnnouncement(false);
     }
@@ -447,7 +467,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
       <div className="pointer-events-none fixed inset-0 z-0 bg-[radial-gradient(circle_at_15%_12%,rgba(124,58,237,0.18),transparent_42%),radial-gradient(circle_at_85%_18%,rgba(16,185,129,0.10),transparent_38%),linear-gradient(180deg,#070510_0%,#0B0818_100%)]" />
 
       <div className="relative z-10 flex min-h-screen">
-        {/* SOL KENAR MENÜ */}
         <aside
           className={`fixed inset-y-0 left-0 z-40 flex w-64 flex-col justify-between border-r border-white/10 bg-[#0B0818]/95 px-3.5 py-5 backdrop-blur-xl transition-transform lg:static lg:translate-x-0 ${
             mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
@@ -520,15 +539,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
           <div className="rounded-2xl border border-violet-400/20 bg-[#120D24] p-3.5 text-xs">
             <div className="font-bold text-white">Sponsor & Vitrin Özeti</div>
             <div className="mt-1 text-[11px] text-slate-400">
-              Aktif Sponsor: <strong className="text-violet-300">{sponsorsList.length}</strong> ·
-              Sohbet Mesajı: <strong className="text-emerald-300">{messagesList.length}</strong>
+              Aktif Sponsor:{' '}
+              <strong className="text-violet-300">{sponsorsList.length}</strong> ·
+              Sohbet Mesajı:{' '}
+              <strong className="text-emerald-300">{messagesList.length}</strong>
             </div>
           </div>
         </aside>
 
-        {/* SAĞ ANA PANEL */}
         <div className="flex min-w-0 flex-1 flex-col">
-          {/* ÜST ARAMA VE DURUM ÇUBUĞU */}
           <header className="sticky top-0 z-30 border-b border-white/10 bg-[#0B0818]/85 backdrop-blur-xl">
             <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 px-4 py-3 sm:px-6">
               <div className="flex min-w-0 flex-1 items-center gap-3">
@@ -598,7 +617,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
             {activeTab === 'overview' && (
               <>
-                {/* 4'LÜ ÜST METRİK KARTI (GÖRSELDEKİ SAĞ ÜST 4 KART YERLEŞİMİ) */}
                 <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
                   <div className="rounded-2xl border border-white/10 bg-[#120D24]/90 p-5">
                     <div className="flex items-center justify-between text-xs font-semibold text-violet-300">
@@ -653,9 +671,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   </div>
                 </section>
 
-                {/* SOL SÜTUN (ÖZET & KAPASİTE) + SAĞ SÜTUN (TREND GRAFİĞİ & TESİS/ABONELİK TABLOSU) */}
                 <section className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-                  {/* Sol Sütun */}
                   <div className="space-y-5 xl:col-span-4">
                     <div className="rounded-2xl border border-white/10 bg-[#120D24]/90 p-5">
                       <div className="text-xs font-medium text-slate-400">
@@ -734,7 +750,6 @@ export const AdminView: React.FC<AdminViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Sağ Sütun */}
                   <div className="space-y-5 xl:col-span-8">
                     <div className="rounded-2xl border border-white/10 bg-[#120D24]/90 p-5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -832,10 +847,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         </div>
                         <button
                           type="button"
-                          onClick={() => setActiveTab('facilities')}
+                          onClick={() => setActiveTab('subscriptions')}
                           className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:bg-white/10"
                         >
-                          Tümünü Gör
+                          Abonelik Yönetimi
                         </button>
                       </div>
 
@@ -857,7 +872,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
                                   {f.name || 'İsimsiz Tesis'}
                                 </td>
                                 <td className="py-2.5 px-3 text-slate-300">
-                                  {[f.city, f.district].filter(Boolean).join(' / ') || '-'}
+                                  {[f.city, f.district].filter(Boolean).join(' / ') ||
+                                    '-'}
                                 </td>
                                 <td className="py-2.5 px-3 text-slate-400">
                                   {f.pitchFormat || '7v7'}
@@ -917,36 +933,44 @@ export const AdminView: React.FC<AdminViewProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/5">
-                      {filteredFacilities.map((f) => (
-                        <tr key={f.id}>
-                          <td className="py-3 pr-3 font-bold text-white">
-                            {f.name || 'Tesis'}
-                          </td>
-                          <td className="py-3 px-3 text-slate-300">
-                            {f.subscriptionPlan || 'Standart'}
-                          </td>
-                          <td className="py-3 px-3">
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                                f.subscriptionActive
-                                  ? 'bg-emerald-500/20 text-emerald-300'
-                                  : 'bg-rose-500/20 text-rose-300'
-                              }`}
-                            >
-                              {f.subscriptionActive ? 'Aktif Abone' : 'Pasif'}
-                            </span>
-                          </td>
-                          <td className="py-3 pl-3 text-right">
-                            <button
-                              type="button"
-                              onClick={() => handleToggleFacilitySubscription(f)}
-                              className="rounded-lg bg-violet-500/20 px-3 py-1 text-[11px] font-bold text-violet-200 hover:bg-violet-500/30"
-                            >
-                              {f.subscriptionActive ? 'Aboneliği Durdur' : 'Aboneliği Aktifleştir'}
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                      {filteredFacilities.map((f) => {
+                        const isBusy = busyFacilityId === f.id;
+                        return (
+                          <tr key={f.id}>
+                            <td className="py-3 pr-3 font-bold text-white">
+                              {f.name || 'Tesis'}
+                            </td>
+                            <td className="py-3 px-3 text-slate-300">
+                              {f.subscriptionPlan || 'Standart'}
+                            </td>
+                            <td className="py-3 px-3">
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                  f.subscriptionActive
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : 'bg-rose-500/20 text-rose-300'
+                                }`}
+                              >
+                                {f.subscriptionActive ? 'Aktif Abone' : 'Pasif'}
+                              </span>
+                            </td>
+                            <td className="py-3 pl-3 text-right">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleToggleFacilitySubscription(f)}
+                                className="rounded-lg bg-violet-500/20 px-3 py-1 text-[11px] font-bold text-violet-200 hover:bg-violet-500/30 disabled:opacity-50"
+                              >
+                                {isBusy
+                                  ? 'Güncelleniyor...'
+                                  : f.subscriptionActive
+                                  ? 'Aboneliği Durdur'
+                                  : 'Aboneliği Aktifleştir'}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -967,43 +991,49 @@ export const AdminView: React.FC<AdminViewProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/5">
-                      {filteredFacilities.map((f) => (
-                        <tr key={f.id}>
-                          <td className="py-3 pr-3 font-bold text-white">
-                            {f.name || 'Tesis'}
-                          </td>
-                          <td className="py-3 px-3 text-slate-300">
-                            {[f.city, f.district].filter(Boolean).join(' / ') || '-'}
-                          </td>
-                          <td className="py-3 px-3">
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                                f.isActive !== false
-                                  ? 'bg-emerald-500/20 text-emerald-300'
-                                  : 'bg-slate-700 text-slate-300'
-                              }`}
-                            >
-                              {f.isActive !== false ? 'Yayında' : 'Gizli'}
-                            </span>
-                          </td>
-                          <td className="py-3 pl-3 text-right space-x-2">
-                            <button
-                              type="button"
-                              onClick={() => handleToggleFacilityPublish(f)}
-                              className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/10"
-                            >
-                              {f.isActive !== false ? 'Gizle' : 'Yayına Al'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleToggleFacilitySubscription(f)}
-                              className="rounded-lg bg-violet-500/20 px-2.5 py-1 text-[11px] font-bold text-violet-200 hover:bg-violet-500/30"
-                            >
-                              {f.subscriptionActive ? 'Abone İptal' : 'Abone Yap'}
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
+                      {filteredFacilities.map((f) => {
+                        const isBusy = busyFacilityId === f.id;
+                        return (
+                          <tr key={f.id}>
+                            <td className="py-3 pr-3 font-bold text-white">
+                              {f.name || 'Tesis'}
+                            </td>
+                            <td className="py-3 px-3 text-slate-300">
+                              {[f.city, f.district].filter(Boolean).join(' / ') ||
+                                '-'}
+                            </td>
+                            <td className="py-3 px-3">
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                  f.isActive !== false
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : 'bg-slate-700 text-slate-300'
+                                }`}
+                              >
+                                {f.isActive !== false ? 'Yayında' : 'Gizli'}
+                              </span>
+                            </td>
+                            <td className="py-3 pl-3 text-right space-x-2">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleToggleFacilityPublish(f)}
+                                className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/10 disabled:opacity-50"
+                              >
+                                {f.isActive !== false ? 'Gizle' : 'Yayına Al'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleToggleFacilitySubscription(f)}
+                                className="rounded-lg bg-violet-500/20 px-2.5 py-1 text-[11px] font-bold text-violet-200 hover:bg-violet-500/30 disabled:opacity-50"
+                              >
+                                {f.subscriptionActive ? 'Abone İptal' : 'Abone Yap'}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1012,7 +1042,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
             {activeTab === 'users' && (
               <section className="rounded-2xl border border-white/10 bg-[#120D24]/90 p-5">
-                <h2 className="text-base font-bold text-white">Kullanıcılar & Roller</h2>
+                <h2 className="text-base font-bold text-white">
+                  Kullanıcılar & Roller
+                </h2>
                 <div className="mt-4 overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead>
@@ -1029,7 +1061,9 @@ export const AdminView: React.FC<AdminViewProps> = ({
                           <td className="py-3 pr-3 font-bold text-white">
                             {u.displayName || 'Üye'}
                           </td>
-                          <td className="py-3 px-3 text-slate-300">{u.email || '-'}</td>
+                          <td className="py-3 px-3 text-slate-300">
+                            {u.email || '-'}
+                          </td>
                           <td className="py-3 px-3 text-violet-300">
                             {u.isAdmin || u.role === 'admin'
                               ? 'Admin'
@@ -1137,7 +1171,8 @@ export const AdminView: React.FC<AdminViewProps> = ({
                           {t.title || t.name || t.id}
                         </div>
                         <div className="text-[11px] text-slate-400">
-                          Format: {t.format || '7v7'} · Durum: {t.status || 'upcoming'}
+                          Format: {t.format || '7v7'} · Durum:{' '}
+                          {t.status || 'upcoming'}
                         </div>
                       </div>
                     </div>
