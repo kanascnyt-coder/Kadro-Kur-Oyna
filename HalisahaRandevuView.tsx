@@ -77,6 +77,14 @@ interface BlockedSlotItem {
   reason?: string;
 }
 
+interface ExistingRoomRef {
+  id: string;
+  title?: string;
+  pitchName?: string;
+  matchDate?: string;
+  startTime?: string;
+}
+
 interface HalisahaRandevuViewProps {
   currentUser: {
     uid: string;
@@ -94,6 +102,43 @@ type QuickFilterType = 'all' | 'evening' | '7v7' | '8v8';
 function getTodayIsoDate(): string {
   const d = new Date();
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+}
+
+function getCountdownBadge(dateStr: string, slotStr: string): {
+  label: string;
+  tone: 'urgent' | 'soon' | 'upcoming' | 'past';
+} {
+  const [y, m, d] = (dateStr || '').split('-').map(Number);
+  const [hh, mm] = (slotStr || '20:00').split(':').map(Number);
+  if (!y || !m || !d) {
+    return { label: 'Tarih bilgisi yok', tone: 'upcoming' };
+  }
+
+  const target = new Date(y, m - 1, d, Number.isFinite(hh) ? hh : 20, Number.isFinite(mm) ? mm : 0, 0);
+  const diffMs = target.getTime() - Date.now();
+
+  if (diffMs <= 0) {
+    return { label: 'Maç saati geçti', tone: 'past' };
+  }
+
+  const totalMinutes = Math.floor(diffMs / 60000);
+  const totalHours = Math.floor(totalMinutes / 60);
+  const days = Math.floor(totalHours / 24);
+
+  if (totalMinutes < 60) {
+    return { label: `${totalMinutes} dk kaldı`, tone: 'urgent' };
+  }
+  if (totalHours < 24) {
+    const remMins = totalMinutes % 60;
+    return {
+      label: remMins > 0 ? `${totalHours} sa ${remMins} dk kaldı` : `${totalHours} saat kaldı`,
+      tone: totalHours <= 4 ? 'urgent' : 'soon',
+    };
+  }
+  if (days === 1) {
+    return { label: 'Yarın', tone: 'soon' };
+  }
+  return { label: `${days} gün kaldı`, tone: 'upcoming' };
 }
 
 function isSlotPastForDate(slot: string, targetDate: string): boolean {
@@ -133,6 +178,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   const [defaultTrialDays, setDefaultTrialDays] = useState(14);
 
   const [liveFacilities, setLiveFacilities] = useState<FacilityItem[]>(propFacilities);
+  const [liveRooms, setLiveRooms] = useState<ExistingRoomRef[]>([]);
   const [allDateBookings, setAllDateBookings] = useState<BookingItem[]>([]);
   const [allDateBlockedSlots, setAllDateBlockedSlots] = useState<BlockedSlotItem[]>([]);
   const [myBookings, setMyBookings] = useState<BookingItem[]>([]);
@@ -241,6 +287,28 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     );
     return () => unsub();
   }, [propFacilities]);
+
+  useEffect(() => {
+    const unsub = onSnapshot(
+      query(collection(db, 'rooms'), limit(120)),
+      (snap) => {
+        setLiveRooms(
+          snap.docs.map((d) => {
+            const raw = d.data() as Partial<ExistingRoomRef>;
+            return {
+              id: d.id,
+              title: raw.title,
+              pitchName: raw.pitchName,
+              matchDate: raw.matchDate,
+              startTime: raw.startTime,
+            };
+          })
+        );
+      },
+      () => setLiveRooms([])
+    );
+    return () => unsub();
+  }, []);
 
   useEffect(() => {
     if (!currentUser?.uid) {
@@ -379,6 +447,28 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
       setBlockFacilityId(myFacilities[0].id);
     }
   }, [myFacilities, blockFacilityId]);
+
+  const findRoomForBooking = (booking: BookingItem): ExistingRoomRef | null => {
+    const normFac = (booking.facilityName || '').trim().toLowerCase();
+    return (
+      liveRooms.find((r) => {
+        const sameDate = (r.matchDate || '') === booking.date;
+        const sameTime = (r.startTime || '') === booking.timeSlot;
+        const samePitch = (r.pitchName || '').trim().toLowerCase() === normFac;
+        return sameDate && sameTime && samePitch;
+      }) || null
+    );
+  };
+
+  const handleOpenExistingRoom = (roomId: string) => {
+    try {
+      const u = new URL(window.location.href);
+      u.searchParams.set('room', roomId);
+      window.location.href = u.toString();
+    } catch {
+      window.location.search = `?room=${encodeURIComponent(roomId)}`;
+    }
+  };
 
   const isFacilitySubscriptionLocked = (facility: FacilityItem): boolean => {
     const status = facility.subscription?.status || 'trial_free';
@@ -1202,16 +1292,19 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
             <div className="space-y-2.5">
               {myBookings.map((b) => {
                 const matchedFac = liveFacilities.find((f) => f.id === b.facilityId);
+                const countdown = getCountdownBadge(b.date, b.timeSlot);
+                const existingRoom = findRoomForBooking(b);
+
                 return (
                   <div
                     key={b.id}
                     className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-900/75 p-3.5"
                   >
                     <div>
-                      <div className="font-bold text-white">
-                        {b.facilityName}{' '}
+                      <div className="flex flex-wrap items-center gap-2 font-bold text-white">
+                        <span>{b.facilityName}</span>
                         <span
-                          className={`ml-2 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                          className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
                             b.status === 'approved'
                               ? 'bg-emerald-500/20 text-emerald-300'
                               : b.status === 'rejected' || b.status === 'cancelled'
@@ -1227,6 +1320,24 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                             ? 'İptal Edildi'
                             : 'İşletme Onayı Bekliyor'}
                         </span>
+                        <span
+                          className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                            countdown.tone === 'urgent'
+                              ? 'border border-amber-400/35 bg-amber-500/15 text-amber-200'
+                              : countdown.tone === 'soon'
+                              ? 'border border-sky-400/35 bg-sky-500/15 text-sky-200'
+                              : countdown.tone === 'past'
+                              ? 'bg-slate-800 text-slate-400'
+                              : 'border border-emerald-400/25 bg-emerald-500/10 text-emerald-200'
+                          }`}
+                        >
+                          {countdown.label}
+                        </span>
+                        {existingRoom && (
+                          <span className="rounded-md border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
+                            Oda Kuruldu
+                          </span>
+                        )}
                       </div>
                       <div className="mt-1 text-xs text-slate-400">
                         Tarih: <strong className="text-slate-200">{b.date}</strong> · Saat:{' '}
@@ -1236,26 +1347,36 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                     </div>
 
                     <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleQuickCreateRoomFromBooking(
-                            {
-                              id: b.facilityId,
-                              name: b.facilityName,
-                              city: matchedFac?.city,
-                              district: matchedFac?.district,
-                              pitchFormat: matchedFac?.pitchFormat || '7v7',
-                              hourlyPrice: b.totalPrice,
-                            },
-                            b.date,
-                            b.timeSlot
-                          )
-                        }
-                        className="rounded-lg bg-sky-400 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-sky-300"
-                      >
-                        Maç Odası Kur
-                      </button>
+                      {existingRoom ? (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenExistingRoom(existingRoom.id)}
+                          className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                        >
+                          Odaya Git
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleQuickCreateRoomFromBooking(
+                              {
+                                id: b.facilityId,
+                                name: b.facilityName,
+                                city: matchedFac?.city,
+                                district: matchedFac?.district,
+                                pitchFormat: matchedFac?.pitchFormat || '7v7',
+                                hourlyPrice: b.totalPrice,
+                              },
+                              b.date,
+                              b.timeSlot
+                            )
+                          }
+                          className="rounded-lg bg-sky-400 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-sky-300"
+                        >
+                          Maç Odası Kur
+                        </button>
+                      )}
 
                       {b.status === 'pending' && (
                         <button
