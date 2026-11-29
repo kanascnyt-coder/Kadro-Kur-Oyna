@@ -13,7 +13,9 @@ import { markPinUnlocked, randomHex, sha256Hex } from '../utils/helpers';
 
 export interface RoomPrefillData {
   title?: string;
+  facilityId?: string;
   facilityName?: string;
+  cityDistrict?: string;
   region?: string;
   district?: string;
   matchDate?: string;
@@ -21,6 +23,7 @@ export interface RoomPrefillData {
   endTime?: string;
   format?: string;
   pitchPrice?: number;
+  pricePerHour?: number;
   description?: string;
 }
 
@@ -32,6 +35,24 @@ interface CreateRoomModalProps {
 }
 
 const VALID_CAPACITIES: Array<10 | 12 | 14 | 16> = [10, 12, 14, 16];
+
+function normalizeTr(value?: string): string {
+  return (value || '').trim().toLocaleLowerCase('tr');
+}
+
+function findMatchingRegion(rawRegion?: string): string | null {
+  const target = normalizeTr(rawRegion);
+  if (!target) return null;
+  const keys = Object.keys(ISTANBUL_LOCATIONS);
+  return keys.find((k) => normalizeTr(k) === target) || null;
+}
+
+function findMatchingDistrict(regionKey: string, rawDistrict?: string): string | null {
+  const target = normalizeTr(rawDistrict);
+  if (!target) return null;
+  const distKeys = Object.keys(ISTANBUL_LOCATIONS[regionKey] || {});
+  return distKeys.find((d) => normalizeTr(d) === target) || null;
+}
 
 function parseCapacityFromFormat(format?: string): 10 | 12 | 14 | 16 | null {
   if (!format) return null;
@@ -117,8 +138,15 @@ export function CreateRoomModal({
       setEndTime(prefill.endTime.trim());
     }
 
-    if (typeof prefill.pitchPrice === 'number' && Number.isFinite(prefill.pitchPrice)) {
-      setPitchPrice(Math.max(0, Math.min(200000, prefill.pitchPrice)));
+    const incomingPrice =
+      typeof prefill.pitchPrice === 'number' && Number.isFinite(prefill.pitchPrice)
+        ? prefill.pitchPrice
+        : typeof prefill.pricePerHour === 'number' && Number.isFinite(prefill.pricePerHour)
+        ? prefill.pricePerHour
+        : null;
+
+    if (incomingPrice !== null) {
+      setPitchPrice(Math.max(0, Math.min(200000, incomingPrice)));
     }
 
     if (typeof prefill.description === 'string') {
@@ -136,26 +164,24 @@ export function CreateRoomModal({
       }
     }
 
-    const targetRegion =
-      prefill.region && ISTANBUL_LOCATIONS[prefill.region] ? prefill.region : region;
-    const regionDistricts = Object.keys(ISTANBUL_LOCATIONS[targetRegion] || {});
+    const matchedRegion = findMatchingRegion(prefill.region);
+    const targetRegion = matchedRegion || region;
+    const matchedDistrict = findMatchingDistrict(targetRegion, prefill.district);
     const targetDistrict =
-      prefill.district && ISTANBUL_LOCATIONS[targetRegion]?.[prefill.district]
-        ? prefill.district
-        : regionDistricts[0] || district;
+      matchedDistrict || Object.keys(ISTANBUL_LOCATIONS[targetRegion] || {})[0] || district;
 
-    if (prefill.region && ISTANBUL_LOCATIONS[prefill.region]) {
-      setRegion(targetRegion);
+    if (matchedRegion) {
+      setRegion(matchedRegion);
     }
-    if (prefill.district && ISTANBUL_LOCATIONS[targetRegion]?.[prefill.district]) {
-      setDistrict(targetDistrict);
+    if (matchedDistrict) {
+      setDistrict(matchedDistrict);
     }
 
     if (typeof prefill.facilityName === 'string' && prefill.facilityName.trim()) {
       const cleanFacility = prefill.facilityName.trim();
       const distPitches = ISTANBUL_LOCATIONS[targetRegion]?.[targetDistrict] || [];
       const matchedPitch = distPitches.find(
-        (p) => p.toLowerCase() === cleanFacility.toLowerCase()
+        (p) => normalizeTr(p) === normalizeTr(cleanFacility)
       );
 
       if (matchedPitch) {
