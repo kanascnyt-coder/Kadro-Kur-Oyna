@@ -12,7 +12,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { db } from './src/firebase';
+import { db } from './firebase';
 
 export interface RoomPrefillPayload {
   title: string;
@@ -98,6 +98,7 @@ interface HalisahaRandevuViewProps {
 }
 
 type QuickFilterType = 'all' | 'evening' | '7v7' | '8v8';
+type SortOptionType = 'default' | 'cheapest' | 'most_free' | 'earliest_free';
 
 function getTodayIsoDate(): string {
   const d = new Date();
@@ -114,7 +115,14 @@ function getCountdownBadge(dateStr: string, slotStr: string): {
     return { label: 'Tarih bilgisi yok', tone: 'upcoming' };
   }
 
-  const target = new Date(y, m - 1, d, Number.isFinite(hh) ? hh : 20, Number.isFinite(mm) ? mm : 0, 0);
+  const target = new Date(
+    y,
+    m - 1,
+    d,
+    Number.isFinite(hh) ? hh : 20,
+    Number.isFinite(mm) ? mm : 0,
+    0
+  );
   const diffMs = target.getTime() - Date.now();
 
   if (diffMs <= 0) {
@@ -139,6 +147,12 @@ function getCountdownBadge(dateStr: string, slotStr: string): {
     return { label: 'Yarın', tone: 'soon' };
   }
   return { label: `${days} gün kaldı`, tone: 'upcoming' };
+}
+
+function slotToMinutes(slot: string | null): number {
+  if (!slot) return Number.MAX_SAFE_INTEGER;
+  const [hh, mm] = slot.split(':').map(Number);
+  return (Number.isFinite(hh) ? hh : 99) * 60 + (Number.isFinite(mm) ? mm : 0);
 }
 
 function isSlotPastForDate(slot: string, targetDate: string): boolean {
@@ -188,6 +202,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   const [selectedCity, setSelectedCity] = useState<string>('ALL');
   const [selectedDistrict, setSelectedDistrict] = useState<string>('ALL');
   const [quickFilter, setQuickFilter] = useState<QuickFilterType>('all');
+  const [sortBy, setSortBy] = useState<SortOptionType>('default');
 
   const [selectedFacility, setSelectedFacility] = useState<FacilityItem | null>(null);
   const [bookingDate, setBookingDate] = useState<string>(() => getTodayIsoDate());
@@ -534,7 +549,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
 
   const filteredFacilities = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return liveFacilities.filter((f) => {
+    const list = liveFacilities.filter((f) => {
       if (selectedCity !== 'ALL' && (f.city || '').trim() !== selectedCity) {
         return false;
       }
@@ -559,11 +574,26 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
         (f.address || '').toLowerCase().includes(q)
       );
     });
+
+    if (sortBy === 'default') return list;
+
+    return [...list].sort((a, b) => {
+      if (sortBy === 'cheapest') {
+        return (Number(a.hourlyPrice) || 0) - (Number(b.hourlyPrice) || 0);
+      }
+      const slotsA = getAvailableSlotsForFacility(a);
+      const slotsB = getAvailableSlotsForFacility(b);
+      if (sortBy === 'most_free') {
+        return slotsB.length - slotsA.length;
+      }
+      return slotToMinutes(slotsA[0] || null) - slotToMinutes(slotsB[0] || null);
+    });
   }, [
     liveFacilities,
     selectedCity,
     selectedDistrict,
     quickFilter,
+    sortBy,
     searchQuery,
     allDateBookings,
     allDateBlockedSlots,
@@ -982,7 +1012,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
         <div className="grid gap-6 lg:grid-cols-12">
           <div className="space-y-4 lg:col-span-7">
             <div className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-4">
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
                 <select
                   value={selectedCity}
                   onChange={(e) => {
@@ -1022,6 +1052,18 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                   aria-label="Müsaitlik tarihi"
                   className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2.5 text-xs font-medium text-white"
                 />
+
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as SortOptionType)}
+                  aria-label="Sıralama ölçütü"
+                  className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2.5 text-xs font-medium text-emerald-300"
+                >
+                  <option value="default">Sıralama: Varsayılan</option>
+                  <option value="cheapest">En Ucuz</option>
+                  <option value="most_free">En Çok Boş Saat</option>
+                  <option value="earliest_free">En Erken Boş Saat</option>
+                </select>
               </div>
 
               <input
@@ -1058,6 +1100,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                 {(selectedCity !== 'ALL' ||
                   selectedDistrict !== 'ALL' ||
                   quickFilter !== 'all' ||
+                  sortBy !== 'default' ||
                   searchQuery.trim()) && (
                   <button
                     type="button"
@@ -1065,6 +1108,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                       setSelectedCity('ALL');
                       setSelectedDistrict('ALL');
                       setQuickFilter('all');
+                      setSortBy('default');
                       setSearchQuery('');
                     }}
                     className="ml-auto rounded-lg px-2.5 py-1 text-[11px] text-slate-400 hover:bg-slate-800 hover:text-white"
@@ -1264,13 +1308,14 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
 
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={(e) => {
+                        e.stopPropagation();
                         handleQuickCreateRoomFromBooking(
                           selectedFacility,
                           bookingDate,
                           selectedSlot
-                        )
-                      }
+                        );
+                      }}
                       className="rounded-xl border border-sky-400/40 bg-sky-500/15 px-4 py-2.5 text-xs font-bold text-sky-300 hover:bg-sky-500/25"
                     >
                       Tek Tıkla Maç Odası Kur
@@ -1350,7 +1395,10 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                       {existingRoom ? (
                         <button
                           type="button"
-                          onClick={() => handleOpenExistingRoom(existingRoom.id)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenExistingRoom(existingRoom.id);
+                          }}
                           className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400"
                         >
                           Odaya Git
@@ -1358,7 +1406,8 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                       ) : (
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={(e) => {
+                            e.stopPropagation();
                             handleQuickCreateRoomFromBooking(
                               {
                                 id: b.facilityId,
@@ -1366,12 +1415,12 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                                 city: matchedFac?.city,
                                 district: matchedFac?.district,
                                 pitchFormat: matchedFac?.pitchFormat || '7v7',
-                                hourlyPrice: b.totalPrice,
+                                hourlyPrice: matchedFac?.hourlyPrice ?? b.totalPrice,
                               },
                               b.date,
                               b.timeSlot
-                            )
-                          }
+                            );
+                          }}
                           className="rounded-lg bg-sky-400 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-sky-300"
                         >
                           Maç Odası Kur
@@ -1443,9 +1492,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
             </div>
 
             {!selectedBlockFacility ? (
-              <p className="text-xs text-slate-400">
-                Önce en az bir tesis eklemelisiniz.
-              </p>
+              <p className="text-xs text-slate-400">Önce en az bir tesis eklemelisiniz.</p>
             ) : (
               <div className="grid grid-cols-3 gap-2 sm:grid-cols-6 md:grid-cols-8">
                 {blockFacilitySlots.map((slot) => {
