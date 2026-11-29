@@ -12,6 +12,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { db } from './src/firebase';
 
@@ -125,6 +126,67 @@ interface BusinessProfileData {
   district: string;
   address: string;
   verified: boolean;
+}
+
+interface CustomerNoteRecord {
+  id: string;
+  managerUid: string;
+  customerKey: string;
+  name: string;
+  phone: string;
+  email: string;
+  vip: boolean;
+  note: string;
+}
+
+interface ExpenseRecord {
+  id: string;
+  managerUid: string;
+  facilityId: string;
+  facilityName: string;
+  title: string;
+  category: 'maintenance' | 'electricity_water' | 'salary' | 'equipment' | 'other';
+  amount: number;
+  date: string;
+  note?: string;
+}
+
+interface CampaignRecord {
+  id: string;
+  managerUid: string;
+  facilityId: string;
+  facilityName: string;
+  title: string;
+  code: string;
+  campaignType: 'discounted_hours' | 'early_booking' | 'promo_code';
+  discountPercent?: number;
+  fixedPrice?: number;
+  startDate: string;
+  endDate: string;
+  active: boolean;
+}
+
+interface StaffRecord {
+  id: string;
+  managerUid: string;
+  facilityId: string;
+  facilityName: string;
+  name: string;
+  phone: string;
+  role: 'field_staff' | 'cashier' | 'maintenance' | 'shift_lead';
+  shift: string;
+  permissions: string;
+  active: boolean;
+}
+
+interface NotificationRecord {
+  id: string;
+  recipientUid?: string;
+  managerUid?: string;
+  type: string;
+  title: string;
+  body: string;
+  read: boolean;
 }
 
 interface HalisahaRandevuViewProps {
@@ -299,6 +361,14 @@ function buildSlotsForFacility(fac: FacilityItem | null): string[] {
   return slots;
 }
 
+function normalizeCustomerKey(name: string, phone?: string, email?: string): string {
+  const cleanPhone = (phone || '').replace(/\D/g, '').trim();
+  if (cleanPhone.length >= 7) return `tel_${cleanPhone}`;
+  const cleanEmail = (email || '').trim().toLowerCase();
+  if (cleanEmail) return `mail_${cleanEmail}`;
+  return `name_${(name || 'musteri').trim().toLowerCase()}`;
+}
+
 export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   currentUser,
   facilities: propFacilities = [],
@@ -335,6 +405,13 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   const [myBookings, setMyBookings] = useState<BookingItem[]>([]);
   const [ownerBookings, setOwnerBookings] = useState<BookingItem[]>([]);
   const [ownerAllBlockedSlots, setOwnerAllBlockedSlots] = useState<BlockedSlotItem[]>([]);
+
+  // Aşama 4 Firestore koleksiyon state'leri
+  const [customerRecords, setCustomerRecords] = useState<CustomerNoteRecord[]>([]);
+  const [expenseRecords, setExpenseRecords] = useState<ExpenseRecord[]>([]);
+  const [campaignRecords, setCampaignRecords] = useState<CampaignRecord[]>([]);
+  const [staffRecords, setStaffRecords] = useState<StaffRecord[]>([]);
+  const [ownerNotifications, setOwnerNotifications] = useState<NotificationRecord[]>([]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCity, setSelectedCity] = useState<string>('ALL');
@@ -402,7 +479,6 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   const [rescheduleSlot, setRescheduleSlot] = useState<string>('21:00');
   const [reschedulingBooking, setReschedulingBooking] = useState(false);
 
-  // Aşama 3: Saat & Fiyat Tarifeleri + Rezervasyon Yönetimi filtre/ekleme state'leri
   const [pricingFacilityId, setPricingFacilityId] = useState<string>('');
   const [ruleTitle, setRuleTitle] = useState<string>('');
   const [ruleType, setRuleType] = useState<PricingRuleItem['ruleType']>('evening');
@@ -428,6 +504,49 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
   const [quickBookingSource, setQuickBookingSource] = useState<'phone' | 'manual'>('phone');
   const [quickBookingPrice, setQuickBookingPrice] = useState<number>(1400);
   const [savingQuickBooking, setSavingQuickBooking] = useState(false);
+
+  // Müşteriler state'leri
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [newCustomerName, setNewCustomerName] = useState('');
+  const [newCustomerPhone, setNewCustomerPhone] = useState('');
+  const [newCustomerNote, setNewCustomerNote] = useState('');
+  const [newCustomerVip, setNewCustomerVip] = useState(false);
+
+  // Finans & Gider state'leri
+  const [expenseFacilityId, setExpenseFacilityId] = useState('');
+  const [expenseTitle, setExpenseTitle] = useState('');
+  const [expenseCategory, setExpenseCategory] =
+    useState<ExpenseRecord['category']>('maintenance');
+  const [expenseAmount, setExpenseAmount] = useState<number>(500);
+  const [expenseDate, setExpenseDate] = useState<string>(() => getTodayIsoDate());
+  const [expenseNote, setExpenseNote] = useState('');
+  const [savingExpense, setSavingExpense] = useState(false);
+
+  // Kampanyalar state'leri
+  const [campaignFacilityId, setCampaignFacilityId] = useState('');
+  const [campaignTitle, setCampaignTitle] = useState('');
+  const [campaignCode, setCampaignCode] = useState('');
+  const [campaignType, setCampaignType] =
+    useState<CampaignRecord['campaignType']>('discounted_hours');
+  const [campaignDiscountPercent, setCampaignDiscountPercent] = useState<number>(15);
+  const [campaignFixedPrice, setCampaignFixedPrice] = useState<number>(1100);
+  const [campaignStartDate, setCampaignStartDate] = useState<string>(() => getTodayIsoDate());
+  const [campaignEndDate, setCampaignEndDate] = useState<string>(() =>
+    addDaysToIsoDate(getTodayIsoDate(), 14)
+  );
+  const [savingCampaign, setSavingCampaign] = useState(false);
+
+  // Personel state'leri
+  const [staffFacilityId, setStaffFacilityId] = useState('');
+  const [staffName, setStaffName] = useState('');
+  const [staffPhone, setStaffPhone] = useState('');
+  const [staffRole, setStaffRole] = useState<StaffRecord['role']>('field_staff');
+  const [staffShift, setStaffShift] = useState('09:00 - 17:00');
+  const [staffPermissions, setStaffPermissions] = useState('Takvim & Saha İşlemleri');
+  const [savingStaff, setSavingStaff] = useState(false);
+
+  // Raporlar periyodu
+  const [reportPeriod, setReportPeriod] = useState<'daily' | 'weekly' | 'monthly'>('monthly');
 
   useEffect(() => {
     const unsub = onSnapshot(
@@ -595,16 +714,21 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     if (!currentUser?.uid || (accountType !== 'facility_owner' && !isSuperAdmin)) {
       setOwnerBookings([]);
       setOwnerAllBlockedSlots([]);
+      setCustomerRecords([]);
+      setExpenseRecords([]);
+      setCampaignRecords([]);
+      setStaffRecords([]);
+      setOwnerNotifications([]);
       return;
     }
 
-    const q = query(
+    const qBookings = query(
       collection(db, 'bookings'),
       where('managerUid', '==', currentUser.uid),
-      limit(250)
+      limit(300)
     );
-    const unsub = onSnapshot(
-      q,
+    const unsubBookings = onSnapshot(
+      qBookings,
       (snap) => {
         setOwnerBookings(
           snap.docs.map((d) => ({
@@ -634,9 +758,104 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
       () => {}
     );
 
+    const qCustomers = query(
+      collection(db, 'customers'),
+      where('managerUid', '==', currentUser.uid),
+      limit(250)
+    );
+    const unsubCustomers = onSnapshot(
+      qCustomers,
+      (snap) => {
+        setCustomerRecords(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<CustomerNoteRecord, 'id'>),
+          }))
+        );
+      },
+      () => setCustomerRecords([])
+    );
+
+    const qExpenses = query(
+      collection(db, 'facilityExpenses'),
+      where('managerUid', '==', currentUser.uid),
+      limit(250)
+    );
+    const unsubExpenses = onSnapshot(
+      qExpenses,
+      (snap) => {
+        setExpenseRecords(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<ExpenseRecord, 'id'>),
+          }))
+        );
+      },
+      () => setExpenseRecords([])
+    );
+
+    const qCampaigns = query(
+      collection(db, 'facilityCampaigns'),
+      where('managerUid', '==', currentUser.uid),
+      limit(150)
+    );
+    const unsubCampaigns = onSnapshot(
+      qCampaigns,
+      (snap) => {
+        setCampaignRecords(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<CampaignRecord, 'id'>),
+          }))
+        );
+      },
+      () => setCampaignRecords([])
+    );
+
+    const qStaff = query(
+      collection(db, 'facilityStaff'),
+      where('managerUid', '==', currentUser.uid),
+      limit(150)
+    );
+    const unsubStaff = onSnapshot(
+      qStaff,
+      (snap) => {
+        setStaffRecords(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<StaffRecord, 'id'>),
+          }))
+        );
+      },
+      () => setStaffRecords([])
+    );
+
+    const qNotifs = query(
+      collection(db, 'notifications'),
+      where('recipientUid', '==', currentUser.uid),
+      limit(100)
+    );
+    const unsubNotifs = onSnapshot(
+      qNotifs,
+      (snap) => {
+        setOwnerNotifications(
+          snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<NotificationRecord, 'id'>),
+          }))
+        );
+      },
+      () => setOwnerNotifications([])
+    );
+
     return () => {
-      unsub();
+      unsubBookings();
       unsubBlockedAll();
+      unsubCustomers();
+      unsubExpenses();
+      unsubCampaigns();
+      unsubStaff();
+      unsubNotifs();
     };
   }, [currentUser?.uid, accountType, isSuperAdmin]);
 
@@ -726,8 +945,20 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
       if (!calFacilityId) setCalFacilityId(myFacilities[0].id);
       if (!pricingFacilityId) setPricingFacilityId(myFacilities[0].id);
       if (!quickBookingFacilityId) setQuickBookingFacilityId(myFacilities[0].id);
+      if (!expenseFacilityId) setExpenseFacilityId(myFacilities[0].id);
+      if (!campaignFacilityId) setCampaignFacilityId(myFacilities[0].id);
+      if (!staffFacilityId) setStaffFacilityId(myFacilities[0].id);
     }
-  }, [myFacilities, blockFacilityId, calFacilityId, pricingFacilityId, quickBookingFacilityId]);
+  }, [
+    myFacilities,
+    blockFacilityId,
+    calFacilityId,
+    pricingFacilityId,
+    quickBookingFacilityId,
+    expenseFacilityId,
+    campaignFacilityId,
+    staffFacilityId,
+  ]);
 
   const getEffectiveSlotPrice = (
     facility: FacilityItem | null,
@@ -735,7 +966,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     slotStr: string
   ): number => {
     if (!facility) return 0;
-    const base = Number(facility.hourlyPrice) || 0;
+    let price = Number(facility.hourlyPrice) || 0;
     const hour = Number((slotStr || '20:00').split(':')[0] || 0);
     const weekend = isWeekendIsoDate(dateStr);
 
@@ -746,41 +977,74 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     const exactHourRule = activeRules.find(
       (r) => r.ruleType === 'hourly' && r.timeSlot === slotStr
     );
-    if (exactHourRule) return Number(exactHourRule.price) || base;
+    if (exactHourRule) {
+      price = Number(exactHourRule.price) || price;
+    } else {
+      const specialDayRule = activeRules.find(
+        (r) =>
+          (r.ruleType === 'special_day' || r.ruleType === 'date_range') &&
+          (!r.startDate || dateStr >= r.startDate) &&
+          (!r.endDate || dateStr <= r.endDate)
+      );
+      if (specialDayRule) {
+        price = Number(specialDayRule.price) || price;
+      } else {
+        const promoRule = activeRules.find(
+          (r) =>
+            r.ruleType === 'promo' &&
+            (!r.startDate || dateStr >= r.startDate) &&
+            (!r.endDate || dateStr <= r.endDate) &&
+            (r.startHour === undefined ||
+              r.endHour === undefined ||
+              (hour >= r.startHour && hour < r.endHour))
+        );
+        if (promoRule) {
+          price = Number(promoRule.price) || price;
+        } else {
+          const periodRule = activeRules.find((r) => {
+            if (r.ruleType === 'daytime') return hour >= 9 && hour < 17;
+            if (r.ruleType === 'evening') return hour >= 17 && hour < 22;
+            if (r.ruleType === 'night') return hour >= 22 || hour < 9;
+            return false;
+          });
+          if (periodRule) {
+            price = Number(periodRule.price) || price;
+          } else {
+            const dayTypeRule = activeRules.find((r) => {
+              if (r.ruleType === 'weekend') return weekend;
+              if (r.ruleType === 'weekday') return !weekend;
+              return false;
+            });
+            if (dayTypeRule) {
+              price = Number(dayTypeRule.price) || price;
+            }
+          }
+        }
+      }
+    }
 
-    const specialDayRule = activeRules.find(
-      (r) =>
-        (r.ruleType === 'special_day' || r.ruleType === 'date_range') &&
-        (!r.startDate || dateStr >= r.startDate) &&
-        (!r.endDate || dateStr <= r.endDate)
+    // Aktif kampanya varsa uygula
+    const matchingCampaign = campaignRecords.find(
+      (c) =>
+        c.active !== false &&
+        c.facilityId === facility.id &&
+        (!c.startDate || dateStr >= c.startDate) &&
+        (!c.endDate || dateStr <= c.endDate) &&
+        (c.campaignType === 'discounted_hours' || c.campaignType === 'early_booking')
     );
-    if (specialDayRule) return Number(specialDayRule.price) || base;
 
-    const promoRule = activeRules.find(
-      (r) =>
-        r.ruleType === 'promo' &&
-        (!r.startDate || dateStr >= r.startDate) &&
-        (!r.endDate || dateStr <= r.endDate) &&
-        (r.startHour === undefined || r.endHour === undefined || (hour >= r.startHour && hour < r.endHour))
-    );
-    if (promoRule) return Number(promoRule.price) || base;
+    if (matchingCampaign) {
+      if (typeof matchingCampaign.fixedPrice === 'number' && matchingCampaign.fixedPrice > 0) {
+        price = Math.min(price, matchingCampaign.fixedPrice);
+      } else if (
+        typeof matchingCampaign.discountPercent === 'number' &&
+        matchingCampaign.discountPercent > 0
+      ) {
+        price = Math.max(0, Math.round(price * (1 - matchingCampaign.discountPercent / 100)));
+      }
+    }
 
-    const periodRule = activeRules.find((r) => {
-      if (r.ruleType === 'daytime') return hour >= 9 && hour < 17;
-      if (r.ruleType === 'evening') return hour >= 17 && hour < 22;
-      if (r.ruleType === 'night') return hour >= 22 || hour < 9;
-      return false;
-    });
-    if (periodRule) return Number(periodRule.price) || base;
-
-    const dayTypeRule = activeRules.find((r) => {
-      if (r.ruleType === 'weekend') return weekend;
-      if (r.ruleType === 'weekday') return !weekend;
-      return false;
-    });
-    if (dayTypeRule) return Number(dayTypeRule.price) || base;
-
-    return base;
+    return price;
   };
 
   const selectedCalFacility = useMemo(
@@ -805,6 +1069,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     inspectedCell?.slot,
     calBaseDate,
     pricingRules,
+    campaignRecords,
   ]);
 
   const calSlots = useMemo(
@@ -844,6 +1109,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     quickBookingDate,
     quickBookingSlot,
     pricingRules,
+    campaignRecords,
   ]);
 
   const filteredOwnerBookings = useMemo(() => {
@@ -904,6 +1170,384 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
       monthlyRevenue,
     };
   }, [ownerBookings, myFacilities, ownerDateBlockedSlots]);
+
+  // Müşteri listesi (Rezervasyonlardan + Kayıtlı Müşteri Notlarından)
+  const aggregatedCustomers = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        recordId?: string;
+        name: string;
+        phone: string;
+        email: string;
+        bookingCount: number;
+        totalSpent: number;
+        lastDate: string;
+        vip: boolean;
+        note: string;
+      }
+    >();
+
+    customerRecords.forEach((rec) => {
+      const k = rec.customerKey || normalizeCustomerKey(rec.name, rec.phone, rec.email);
+      map.set(k, {
+        key: k,
+        recordId: rec.id,
+        name: rec.name,
+        phone: rec.phone || '',
+        email: rec.email || '',
+        bookingCount: 0,
+        totalSpent: 0,
+        lastDate: '-',
+        vip: Boolean(rec.vip),
+        note: rec.note || '',
+      });
+    });
+
+    ownerBookings.forEach((b) => {
+      if (b.status === 'cancelled' || b.status === 'rejected') return;
+      const k = normalizeCustomerKey(b.userName, b.userPhone, b.userEmail);
+      const existing = map.get(k);
+      const amt = Number(b.totalPrice) || 0;
+      if (!existing) {
+        map.set(k, {
+          key: k,
+          name: b.userName || 'Müşteri',
+          phone: b.userPhone || '',
+          email: b.userEmail || '',
+          bookingCount: 1,
+          totalSpent: amt,
+          lastDate: b.date || '-',
+          vip: false,
+          note: '',
+        });
+      } else {
+        existing.bookingCount += 1;
+        existing.totalSpent += amt;
+        if (!existing.phone && b.userPhone) existing.phone = b.userPhone;
+        if (!existing.email && b.userEmail) existing.email = b.userEmail;
+        if ((b.date || '') > existing.lastDate || existing.lastDate === '-') {
+          existing.lastDate = b.date || existing.lastDate;
+        }
+      }
+    });
+
+    const q = customerSearch.trim().toLowerCase();
+    return Array.from(map.values())
+      .filter((c) => {
+        if (!q) return true;
+        return (
+          c.name.toLowerCase().includes(q) ||
+          c.phone.toLowerCase().includes(q) ||
+          c.email.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => b.totalSpent - a.totalSpent);
+  }, [customerRecords, ownerBookings, customerSearch]);
+
+  // Finans özeti
+  const financeSummary = useMemo(() => {
+    const validBookings = ownerBookings.filter(
+      (b) => b.status !== 'cancelled' && b.status !== 'rejected'
+    );
+    const paidTotal = validBookings
+      .filter((b) => (b.paymentStatus || 'unpaid') === 'paid')
+      .reduce((acc, b) => acc + (Number(b.totalPrice) || 0), 0);
+
+    const partialTotal = validBookings
+      .filter((b) => b.paymentStatus === 'partial')
+      .reduce((acc, b) => acc + Math.round((Number(b.totalPrice) || 0) * 0.5), 0);
+
+    const unpaidTotal = validBookings
+      .filter((b) => (b.paymentStatus || 'unpaid') === 'unpaid')
+      .reduce((acc, b) => acc + (Number(b.totalPrice) || 0), 0);
+
+    const refundedTotal = ownerBookings
+      .filter((b) => b.paymentStatus === 'refunded')
+      .reduce((acc, b) => acc + (Number(b.totalPrice) || 0), 0);
+
+    const expenseTotal = expenseRecords.reduce(
+      (acc, ex) => acc + (Number(ex.amount) || 0),
+      0
+    );
+
+    const netIncome = paidTotal + partialTotal - refundedTotal - expenseTotal;
+
+    return {
+      paidTotal,
+      partialTotal,
+      unpaidTotal,
+      refundedTotal,
+      expenseTotal,
+      netIncome,
+    };
+  }, [ownerBookings, expenseRecords]);
+
+  // Rapor verileri
+  const reportRows = useMemo(() => {
+    const today = getTodayIsoDate();
+    const weekStart = addDaysToIsoDate(today, -6);
+    const monthPrefix = today.slice(0, 7);
+
+    const filtered = ownerBookings.filter((b) => {
+      if (b.status === 'cancelled' || b.status === 'rejected') return false;
+      if (reportPeriod === 'daily') return b.date === today;
+      if (reportPeriod === 'weekly') return b.date >= weekStart && b.date <= today;
+      return (b.date || '').startsWith(monthPrefix);
+    });
+
+    return myFacilities.map((fac) => {
+      const facBookings = filtered.filter((b) => b.facilityId === fac.id);
+      const revenue = facBookings.reduce((acc, b) => acc + (Number(b.totalPrice) || 0), 0);
+      const daysMultiplier =
+        reportPeriod === 'daily' ? 1 : reportPeriod === 'weekly' ? 7 : 30;
+      const capacitySlots = buildSlotsForFacility(fac).length * daysMultiplier;
+      const occupancy =
+        capacitySlots > 0
+          ? Math.min(100, Math.round((facBookings.length / capacitySlots) * 100))
+          : 0;
+      return {
+        facilityId: fac.id,
+        facilityName: fac.name,
+        district: fac.district,
+        bookingCount: facBookings.length,
+        revenue,
+        occupancy,
+      };
+    });
+  }, [ownerBookings, myFacilities, reportPeriod]);
+
+  const handleExportReportCsv = () => {
+    const headers = [
+      'Tesis Adı',
+      'İlçe',
+      'Dönem',
+      'Rezervasyon Sayısı',
+      'Ciro (TL)',
+      'Doluluk (%)',
+    ];
+    const periodLabel =
+      reportPeriod === 'daily' ? 'Günlük' : reportPeriod === 'weekly' ? 'Haftalık' : 'Aylık';
+    const lines = [
+      headers.join(';'),
+      ...reportRows.map((r) =>
+        [
+          `"${r.facilityName.replace(/"/g, '""')}"`,
+          `"${r.district.replace(/"/g, '""')}"`,
+          periodLabel,
+          r.bookingCount,
+          r.revenue,
+          r.occupancy,
+        ].join(';')
+      ),
+    ];
+    const blob = new Blob(['\uFEFF' + lines.join('\n')], {
+      type: 'text/csv;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `kadrokur-rapor-${reportPeriod}-${getTodayIsoDate()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleSaveCustomerEntry = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !newCustomerName.trim()) return;
+    const key = normalizeCustomerKey(newCustomerName.trim(), newCustomerPhone.trim());
+    try {
+      await setDoc(
+        doc(db, 'customers', `${currentUser.uid}_${key}`),
+        {
+          managerUid: currentUser.uid,
+          customerKey: key,
+          name: newCustomerName.trim(),
+          phone: newCustomerPhone.trim(),
+          email: '',
+          vip: newCustomerVip,
+          note: newCustomerNote.trim(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      setNewCustomerName('');
+      setNewCustomerPhone('');
+      setNewCustomerNote('');
+      setNewCustomerVip(false);
+      setFeedbackMsg({ type: 'ok', text: 'Müşteri kaydı ve notu güncellendi.' });
+    } catch (err) {
+      console.error(err);
+      setFeedbackMsg({ type: 'err', text: 'Müşteri kaydı güncellenemedi.' });
+    }
+  };
+
+  const handleToggleCustomerVip = async (cust: {
+    key: string;
+    recordId?: string;
+    name: string;
+    phone: string;
+    email: string;
+    vip: boolean;
+    note: string;
+  }) => {
+    if (!currentUser) return;
+    const docId = cust.recordId || `${currentUser.uid}_${cust.key}`;
+    try {
+      await setDoc(
+        doc(db, 'customers', docId),
+        {
+          managerUid: currentUser.uid,
+          customerKey: cust.key,
+          name: cust.name,
+          phone: cust.phone,
+          email: cust.email,
+          vip: !cust.vip,
+          note: cust.note,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleAddExpense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const fac = myFacilities.find((f) => f.id === expenseFacilityId) || myFacilities[0];
+    if (!currentUser || !fac || !expenseTitle.trim()) return;
+    setSavingExpense(true);
+    try {
+      await addDoc(collection(db, 'facilityExpenses'), {
+        managerUid: currentUser.uid,
+        facilityId: fac.id,
+        facilityName: fac.name,
+        title: expenseTitle.trim(),
+        category: expenseCategory,
+        amount: Number(expenseAmount) || 0,
+        date: expenseDate,
+        note: expenseNote.trim(),
+        createdAt: serverTimestamp(),
+      });
+      setExpenseTitle('');
+      setExpenseNote('');
+      setFeedbackMsg({ type: 'ok', text: 'Gider kaydı finans defterine eklendi.' });
+    } catch (err) {
+      console.error(err);
+      setFeedbackMsg({ type: 'err', text: 'Gider kaydedilirken hata oluştu.' });
+    } finally {
+      setSavingExpense(false);
+    }
+  };
+
+  const handleCreateCampaign = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const fac = myFacilities.find((f) => f.id === campaignFacilityId) || myFacilities[0];
+    if (!currentUser || !fac || !campaignTitle.trim()) return;
+    setSavingCampaign(true);
+    try {
+      await addDoc(collection(db, 'facilityCampaigns'), {
+        managerUid: currentUser.uid,
+        facilityId: fac.id,
+        facilityName: fac.name,
+        title: campaignTitle.trim(),
+        code: campaignCode.trim().toUpperCase(),
+        campaignType,
+        discountPercent: Number(campaignDiscountPercent) || 0,
+        fixedPrice: Number(campaignFixedPrice) || 0,
+        startDate: campaignStartDate,
+        endDate: campaignEndDate,
+        active: true,
+        createdAt: serverTimestamp(),
+      });
+      setCampaignTitle('');
+      setCampaignCode('');
+      setFeedbackMsg({ type: 'ok', text: 'Kampanya oluşturuldu ve aktif hale getirildi.' });
+    } catch (err) {
+      console.error(err);
+      setFeedbackMsg({ type: 'err', text: 'Kampanya oluşturulurken hata oluştu.' });
+    } finally {
+      setSavingCampaign(false);
+    }
+  };
+
+  const handleToggleCampaign = async (camp: CampaignRecord) => {
+    try {
+      await updateDoc(doc(db, 'facilityCampaigns', camp.id), {
+        active: !camp.active,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleCreateStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const fac = myFacilities.find((f) => f.id === staffFacilityId) || myFacilities[0];
+    if (!currentUser || !fac || !staffName.trim()) return;
+    setSavingStaff(true);
+    try {
+      await addDoc(collection(db, 'facilityStaff'), {
+        managerUid: currentUser.uid,
+        facilityId: fac.id,
+        facilityName: fac.name,
+        name: staffName.trim(),
+        phone: staffPhone.trim(),
+        role: staffRole,
+        shift: staffShift.trim(),
+        permissions: staffPermissions.trim(),
+        active: true,
+        createdAt: serverTimestamp(),
+      });
+      setStaffName('');
+      setStaffPhone('');
+      setFeedbackMsg({ type: 'ok', text: 'Personel kaydı eklendi.' });
+    } catch (err) {
+      console.error(err);
+      setFeedbackMsg({ type: 'err', text: 'Personel kaydedilirken hata oluştu.' });
+    } finally {
+      setSavingStaff(false);
+    }
+  };
+
+  const handleToggleStaffActive = async (st: StaffRecord) => {
+    try {
+      await updateDoc(doc(db, 'facilityStaff', st.id), {
+        active: !st.active,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleMarkNotificationRead = async (notifId: string) => {
+    try {
+      await updateDoc(doc(db, 'notifications', notifId), {
+        read: true,
+      });
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleMarkAllNotificationsRead = async () => {
+    const unread = ownerNotifications.filter((n) => !n.read);
+    if (unread.length === 0) return;
+    try {
+      const batch = writeBatch(db);
+      unread.forEach((n) => {
+        batch.update(doc(db, 'notifications', n.id), { read: true });
+      });
+      await batch.commit();
+      setFeedbackMsg({ type: 'ok', text: 'Tüm bildirimler okundu olarak işaretlendi.' });
+    } catch (err) {
+      console.error(err);
+    }
+  };
 
   const handleSavePricingRule = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1070,10 +1714,10 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
         ...(paymentMethod ? { paymentMethod } : {}),
         updatedAt: serverTimestamp(),
       });
-      setFeedbackMsg({ type: 'ok', text: 'Ödeme durumu güncellendi.' });
+      setFeedbackMsg({ type: 'ok', text: 'Ödeme bilgisi güncellendi.' });
     } catch (err) {
       console.error(err);
-      setFeedbackMsg({ type: 'err', text: 'Ödeme durumu güncellenemedi.' });
+      setFeedbackMsg({ type: 'err', text: 'Ödeme bilgisi güncellenemedi.' });
     }
   };
 
@@ -1295,7 +1939,6 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
           throw new Error('Hedef saat dilimi zaten dolu, çakışma engellendi.');
         }
 
-        // Önceden kesinleşmiş rezervasyonun fiyatı geriye dönük değiştirilmez
         tx.update(bookingRef, {
           timeSlot: rescheduleSlot,
           updatedAt: serverTimestamp(),
@@ -1731,6 +2374,19 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
           managerUid: selectedFacility.managerUid || '',
           updatedAt: serverTimestamp(),
         });
+
+        if (selectedFacility.managerUid) {
+          const notifRef = doc(collection(db, 'notifications'));
+          tx.set(notifRef, {
+            recipientUid: selectedFacility.managerUid,
+            managerUid: selectedFacility.managerUid,
+            type: 'new_booking',
+            title: 'Yeni Halı Saha Randevu Talebi',
+            body: `${selectedFacility.name} · ${bookingDate} ${selectedSlot} için yeni talep geldi.`,
+            read: false,
+            createdAt: serverTimestamp(),
+          });
+        }
       });
 
       setFeedbackMsg({
@@ -1812,18 +2468,13 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
           createdAt: serverTimestamp(),
         });
 
-        if (!blockFacilityId) {
-          setBlockFacilityId(createdRef.id);
-        }
-        if (!calFacilityId) {
-          setCalFacilityId(createdRef.id);
-        }
-        if (!pricingFacilityId) {
-          setPricingFacilityId(createdRef.id);
-        }
-        if (!quickBookingFacilityId) {
-          setQuickBookingFacilityId(createdRef.id);
-        }
+        if (!blockFacilityId) setBlockFacilityId(createdRef.id);
+        if (!calFacilityId) setCalFacilityId(createdRef.id);
+        if (!pricingFacilityId) setPricingFacilityId(createdRef.id);
+        if (!quickBookingFacilityId) setQuickBookingFacilityId(createdRef.id);
+        if (!expenseFacilityId) setExpenseFacilityId(createdRef.id);
+        if (!campaignFacilityId) setCampaignFacilityId(createdRef.id);
+        if (!staffFacilityId) setStaffFacilityId(createdRef.id);
 
         await setDoc(
           doc(db, 'users', currentUser.uid),
@@ -2024,6 +2675,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
 
   const hasOwnerAccess = accountType === 'facility_owner' || isSuperAdmin;
   const pendingOwnerCount = ownerBookings.filter((b) => b.status === 'pending').length;
+  const unreadNotifCount = ownerNotifications.filter((n) => !n.read).length;
   const weekDates = useMemo(() => getWeekDatesFrom(calBaseDate), [calBaseDate]);
   const monthGridDates = useMemo(() => getMonthDatesGrid(calBaseDate), [calBaseDate]);
   const activePlayerSlotPrice = getEffectiveSlotPrice(
@@ -2243,6 +2895,13 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                   const freeCount = availableSlots.length;
                   const earliestSlot = availableSlots[0] || null;
                   const firstPhoto = fac.photos && fac.photos.length > 0 ? fac.photos[0] : '';
+                  const facCampaign = campaignRecords.find(
+                    (c) =>
+                      c.active !== false &&
+                      c.facilityId === fac.id &&
+                      (!c.startDate || bookingDate >= c.startDate) &&
+                      (!c.endDate || bookingDate <= c.endDate)
+                  );
 
                   return (
                     <div
@@ -2274,6 +2933,11 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                               <span className="rounded-md bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
                                 {fac.pitchFormat || '7v7'}
                               </span>
+                              {facCampaign && (
+                                <span className="rounded-md border border-amber-400/35 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                                  Kampanya: {facCampaign.title}
+                                </span>
+                              )}
                               {locked ? (
                                 <span className="rounded-md bg-red-500/20 px-2 py-0.5 text-[11px] font-semibold text-red-300">
                                   Abonman Pasif
@@ -2618,6 +3282,12 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
             >
               {OWNER_MENU_ITEMS.map((item) => {
                 const isActive = ownerSection === item.key;
+                const badgeCount =
+                  item.key === 'bookings'
+                    ? pendingOwnerCount
+                    : item.key === 'notifications'
+                    ? unreadNotifCount
+                    : 0;
                 return (
                   <button
                     key={item.key}
@@ -2633,7 +3303,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                     }`}
                   >
                     <span>{item.label}</span>
-                    {item.key === 'bookings' && pendingOwnerCount > 0 && (
+                    {badgeCount > 0 && (
                       <span
                         className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
                           isActive
@@ -2641,7 +3311,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                             : 'bg-amber-500/20 text-amber-300'
                         }`}
                       >
-                        {pendingOwnerCount}
+                        {badgeCount}
                       </span>
                     )}
                   </button>
@@ -2698,6 +3368,662 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                 </div>
               </div>
             </div>
+
+            {ownerSection === 'customers' && (
+              <div className="grid gap-6 xl:grid-cols-12">
+                <div className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5 xl:col-span-7">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-base font-bold text-white">
+                      Müşteriler ({aggregatedCustomers.length})
+                    </h2>
+                    <input
+                      type="text"
+                      value={customerSearch}
+                      onChange={(e) => setCustomerSearch(e.target.value)}
+                      placeholder="Ad veya telefon ara..."
+                      className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+                    />
+                  </div>
+
+                  {aggregatedCustomers.length === 0 ? (
+                    <p className="text-xs text-slate-400">Henüz müşteri kaydı bulunmuyor.</p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {aggregatedCustomers.map((cust) => (
+                        <div
+                          key={cust.key}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-900/75 p-3.5 text-xs"
+                        >
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2 font-bold text-white">
+                              <span>{cust.name}</span>
+                              {cust.vip && (
+                                <span className="rounded bg-amber-500/20 px-2 py-0.5 text-[10px] text-amber-300">
+                                  VIP / Düzenli
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-0.5 text-slate-400">
+                              Tel: {cust.phone || '-'} · Rezervasyon: {cust.bookingCount} · Toplam
+                              Harcama: <strong className="text-emerald-300">{cust.totalSpent} TL</strong>{' '}
+                              · Son: {cust.lastDate}
+                            </div>
+                            {cust.note && (
+                              <div className="mt-1 text-[11px] text-slate-300">
+                                Not: {cust.note}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex gap-1.5">
+                            {cust.phone && (
+                              <a
+                                href={`tel:${cust.phone}`}
+                                className="rounded-lg bg-slate-800 px-2.5 py-1.5 font-semibold text-slate-200 hover:bg-slate-700"
+                              >
+                                Ara
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleToggleCustomerVip(cust)}
+                              className="rounded-lg bg-emerald-500/20 px-2.5 py-1.5 font-semibold text-emerald-300 hover:bg-emerald-500/30"
+                            >
+                              {cust.vip ? 'VIP Kaldır' : 'VIP Yap'}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <form
+                  onSubmit={handleSaveCustomerEntry}
+                  className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5 xl:col-span-5"
+                >
+                  <h2 className="text-base font-bold text-white">Müşteri Ekle / Not Kaydet</h2>
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-400">Müşteri Adı Soyadı</label>
+                    <input
+                      type="text"
+                      required
+                      value={newCustomerName}
+                      onChange={(e) => setNewCustomerName(e.target.value)}
+                      className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-400">Telefon</label>
+                    <input
+                      type="tel"
+                      value={newCustomerPhone}
+                      onChange={(e) => setNewCustomerPhone(e.target.value)}
+                      className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs text-slate-400">Müşteri Notu</label>
+                    <textarea
+                      rows={2}
+                      value={newCustomerNote}
+                      onChange={(e) => setNewCustomerNote(e.target.value)}
+                      placeholder="Her perşembe akşam sabit takım vb."
+                      className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                    />
+                  </div>
+                  <label className="flex items-center gap-2 text-xs text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={newCustomerVip}
+                      onChange={(e) => setNewCustomerVip(e.target.checked)}
+                    />
+                    VIP / Düzenli Müşteri olarak işaretle
+                  </label>
+                  <button
+                    type="submit"
+                    className="w-full rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                  >
+                    Müşteri Kaydını Kaydet
+                  </button>
+                </form>
+              </div>
+            )}
+
+            {ownerSection === 'finance' && (
+              <div className="space-y-6">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="rounded-2xl border border-white/10 bg-[#0D1520]/95 p-4">
+                    <div className="text-[11px] text-slate-400">Tahsil Edilen (Ödendi)</div>
+                    <div className="mt-1 text-xl font-extrabold text-emerald-400">
+                      {financeSummary.paidTotal.toLocaleString('tr-TR')} TL
+                    </div>
+                  </div>
+                  <div className="rounded-2xl border border-white/10 bg-[#0D1520]/95 p-4">
+                    <div className="text-[11px] text-slate-400">Bekleyen Tahsilat</div>
+                    <div className="mt-1 text-xl font-extrabold text-amber-300">
+                      {financeSummary.unpaidTotal.toLocaleString('tr-TR')} TL
+                    </div>
+                  </div>
+                  <div className="rounded-2xl border border-white/10 bg-[#0D1520]/95 p-4">
+                    <div className="text-[11px] text-slate-400">Toplam Gider</div>
+                    <div className="mt-1 text-xl font-extrabold text-red-300">
+                      {financeSummary.expenseTotal.toLocaleString('tr-TR')} TL
+                    </div>
+                  </div>
+                  <div className="rounded-2xl border border-white/10 bg-[#0D1520]/95 p-4">
+                    <div className="text-[11px] text-slate-400">Net Gelir</div>
+                    <div className="mt-1 text-xl font-extrabold text-sky-300">
+                      {financeSummary.netIncome.toLocaleString('tr-TR')} TL
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid gap-6 xl:grid-cols-12">
+                  <div className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5 xl:col-span-7">
+                    <h2 className="text-base font-bold text-white">
+                      Rezervasyon Ödeme ve Tahsilat Durumları
+                    </h2>
+                    <div className="space-y-2">
+                      {ownerBookings
+                        .filter((b) => b.status !== 'cancelled' && b.status !== 'rejected')
+                        .map((b) => (
+                          <div
+                            key={b.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-slate-900/75 p-3 text-xs"
+                          >
+                            <div>
+                              <div className="font-bold text-white">
+                                {b.userName} · {b.facilityName} ({b.date} {b.timeSlot})
+                              </div>
+                              <div className="text-slate-400">
+                                Tutar: <strong className="text-white">{b.totalPrice} TL</strong> ·
+                                Durum: {b.paymentStatus || 'unpaid'} · Yöntem:{' '}
+                                {b.paymentMethod || 'none'}
+                              </div>
+                            </div>
+                            <div className="flex gap-1.5">
+                              <select
+                                value={b.paymentMethod || 'none'}
+                                onChange={(e) =>
+                                  handleUpdatePaymentStatus(
+                                    b.id,
+                                    b.paymentStatus || 'unpaid',
+                                    e.target.value as NonNullable<BookingItem['paymentMethod']>
+                                  )
+                                }
+                                aria-label="Ödeme yöntemi"
+                                className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
+                              >
+                                <option value="none">Yöntem Seç</option>
+                                <option value="cash">Nakit</option>
+                                <option value="card">Kredi Kartı</option>
+                                <option value="online">Online / Havale</option>
+                              </select>
+                              <select
+                                value={b.paymentStatus || 'unpaid'}
+                                onChange={(e) =>
+                                  handleUpdatePaymentStatus(
+                                    b.id,
+                                    e.target.value as NonNullable<BookingItem['paymentStatus']>
+                                  )
+                                }
+                                aria-label="Ödeme durumu"
+                                className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
+                              >
+                                <option value="unpaid">Ödenmedi</option>
+                                <option value="partial">Kısmi / Kapora</option>
+                                <option value="paid">Ödendi</option>
+                                <option value="refunded">İade Edildi</option>
+                              </select>
+                            </div>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+
+                  <form
+                    onSubmit={handleAddExpense}
+                    className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5 xl:col-span-5"
+                  >
+                    <h2 className="text-base font-bold text-white">Gider / Masraf Ekle</h2>
+                    <select
+                      value={expenseFacilityId}
+                      onChange={(e) => setExpenseFacilityId(e.target.value)}
+                      className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                    >
+                      {myFacilities.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.name}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Gider başlığı (Örn: Projektör Bakımı)"
+                      value={expenseTitle}
+                      onChange={(e) => setExpenseTitle(e.target.value)}
+                      className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        value={expenseCategory}
+                        onChange={(e) =>
+                          setExpenseCategory(e.target.value as ExpenseRecord['category'])
+                        }
+                        className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                      >
+                        <option value="maintenance">Bakım / Saha</option>
+                        <option value="electricity_water">Elektrik / Su</option>
+                        <option value="salary">Personel</option>
+                        <option value="equipment">Ekipman</option>
+                        <option value="other">Diğer</option>
+                      </select>
+                      <input
+                        type="number"
+                        min={0}
+                        required
+                        value={expenseAmount}
+                        onChange={(e) => setExpenseAmount(Number(e.target.value))}
+                        className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                      />
+                    </div>
+                    <input
+                      type="date"
+                      value={expenseDate}
+                      onChange={(e) => setExpenseDate(e.target.value)}
+                      className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingExpense}
+                      className="w-full rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                    >
+                      {savingExpense ? 'Kaydediliyor...' : 'Gider Kaydını Ekle'}
+                    </button>
+
+                    <div className="space-y-1.5 pt-2">
+                      {expenseRecords.slice(0, 5).map((ex) => (
+                        <div
+                          key={ex.id}
+                          className="flex items-center justify-between rounded-lg bg-slate-950/70 px-3 py-2 text-xs"
+                        >
+                          <span>
+                            {ex.title} ({ex.date})
+                          </span>
+                          <span className="font-bold text-red-300">-{ex.amount} TL</span>
+                        </div>
+                      ))}
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
+
+            {ownerSection === 'campaigns' && (
+              <div className="grid gap-6 xl:grid-cols-12">
+                <form
+                  onSubmit={handleCreateCampaign}
+                  className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5 xl:col-span-6"
+                >
+                  <h2 className="text-base font-bold text-white">Yeni Kampanya Oluştur</h2>
+                  <select
+                    value={campaignFacilityId}
+                    onChange={(e) => setCampaignFacilityId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                  >
+                    {myFacilities.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Kampanya Başlığı (Örn: Sabah Saatleri %15 İndirim)"
+                    value={campaignTitle}
+                    onChange={(e) => setCampaignTitle(e.target.value)}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      value={campaignType}
+                      onChange={(e) =>
+                        setCampaignType(e.target.value as CampaignRecord['campaignType'])
+                      }
+                      className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                    >
+                      <option value="discounted_hours">İndirimli Saatler</option>
+                      <option value="early_booking">Erken Rezervasyon</option>
+                      <option value="promo_code">Kampanya Kodu</option>
+                    </select>
+                    <input
+                      type="text"
+                      placeholder="Kupon / Kod (İsteğe bağlı)"
+                      value={campaignCode}
+                      onChange={(e) => setCampaignCode(e.target.value)}
+                      className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] text-slate-400">
+                        İndirim Oranı (%)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={90}
+                        value={campaignDiscountPercent}
+                        onChange={(e) => setCampaignDiscountPercent(Number(e.target.value))}
+                        className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] text-slate-400">
+                        Sabit Kampanya Fiyatı (TL)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={campaignFixedPrice}
+                        onChange={(e) => setCampaignFixedPrice(Number(e.target.value))}
+                        className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="date"
+                      value={campaignStartDate}
+                      onChange={(e) => setCampaignStartDate(e.target.value)}
+                      className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                    />
+                    <input
+                      type="date"
+                      value={campaignEndDate}
+                      onChange={(e) => setCampaignEndDate(e.target.value)}
+                      className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={savingCampaign}
+                    className="w-full rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                  >
+                    {savingCampaign ? 'Kaydediliyor...' : 'Kampanyayı Yayınla'}
+                  </button>
+                </form>
+
+                <div className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5 xl:col-span-6">
+                  <h2 className="text-base font-bold text-white">
+                    Kampanyalar ({campaignRecords.length})
+                  </h2>
+                  {campaignRecords.length === 0 ? (
+                    <p className="text-xs text-slate-400">Henüz kampanya oluşturulmadı.</p>
+                  ) : (
+                    campaignRecords.map((camp) => (
+                      <div
+                        key={camp.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-slate-900/75 p-3 text-xs"
+                      >
+                        <div>
+                          <div className="font-bold text-white">{camp.title}</div>
+                          <div className="text-slate-400">
+                            {camp.facilityName} · {camp.startDate} / {camp.endDate}
+                            {camp.discountPercent ? ` · %${camp.discountPercent} indirim` : ''}
+                            {camp.code ? ` · Kod: ${camp.code}` : ''}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleCampaign(camp)}
+                          className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold ${
+                            camp.active
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {camp.active ? 'Aktif' : 'Pasif'}
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {ownerSection === 'staff' && (
+              <div className="grid gap-6 xl:grid-cols-12">
+                <form
+                  onSubmit={handleCreateStaff}
+                  className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5 xl:col-span-6"
+                >
+                  <h2 className="text-base font-bold text-white">Personel Ekle</h2>
+                  <select
+                    value={staffFacilityId}
+                    onChange={(e) => setStaffFacilityId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                  >
+                    {myFacilities.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      required
+                      placeholder="Personel Adı Soyadı"
+                      value={staffName}
+                      onChange={(e) => setStaffName(e.target.value)}
+                      className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                    />
+                    <input
+                      type="tel"
+                      placeholder="05XX XXX XX XX"
+                      value={staffPhone}
+                      onChange={(e) => setStaffPhone(e.target.value)}
+                      className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      value={staffRole}
+                      onChange={(e) => setStaffRole(e.target.value as StaffRecord['role'])}
+                      className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                    >
+                      <option value="field_staff">Saha Görevlisi</option>
+                      <option value="cashier">Kasa / Resepsiyon</option>
+                      <option value="maintenance">Bakım / Temizlik</option>
+                      <option value="shift_lead">Vardiya Sorumlusu</option>
+                    </select>
+                    <input
+                      type="text"
+                      value={staffShift}
+                      onChange={(e) => setStaffShift(e.target.value)}
+                      placeholder="Vardiya (Örn: 16:00 - 24:00)"
+                      className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    value={staffPermissions}
+                    onChange={(e) => setStaffPermissions(e.target.value)}
+                    placeholder="Görev / Yetki Notu"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingStaff}
+                    className="w-full rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                  >
+                    {savingStaff ? 'Kaydediliyor...' : 'Personeli Kaydet'}
+                  </button>
+                </form>
+
+                <div className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5 xl:col-span-6">
+                  <h2 className="text-base font-bold text-white">
+                    Personel Kadrosu ({staffRecords.length})
+                  </h2>
+                  {staffRecords.length === 0 ? (
+                    <p className="text-xs text-slate-400">Henüz personel kaydı yok.</p>
+                  ) : (
+                    staffRecords.map((st) => (
+                      <div
+                        key={st.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-slate-900/75 p-3 text-xs"
+                      >
+                        <div>
+                          <div className="font-bold text-white">
+                            {st.name} · <span className="text-emerald-300">{st.role}</span>
+                          </div>
+                          <div className="text-slate-400">
+                            {st.facilityName} · Vardiya: {st.shift} · Tel: {st.phone || '-'}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleStaffActive(st)}
+                          className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold ${
+                            st.active
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {st.active ? 'Aktif' : 'Pasif'}
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {ownerSection === 'reports' && (
+              <div className="space-y-4 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-bold text-white">
+                      Raporlar ve İstatistikler
+                    </h2>
+                    <p className="text-xs text-slate-400">
+                      Saha bazlı rezervasyon, ciro ve doluluk raporlarını inceleyin veya dışa aktarın.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <select
+                      value={reportPeriod}
+                      onChange={(e) =>
+                        setReportPeriod(e.target.value as 'daily' | 'weekly' | 'monthly')
+                      }
+                      aria-label="Rapor dönemi"
+                      className="rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white"
+                    >
+                      <option value="daily">Günlük Rapor</option>
+                      <option value="weekly">Haftalık Rapor</option>
+                      <option value="monthly">Aylık Rapor</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={handleExportReportCsv}
+                      className="rounded-xl bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                    >
+                      Excel / CSV İndir
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-700"
+                    >
+                      Yazdır / PDF
+                    </button>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-white/10 text-slate-400">
+                        <th className="py-2 pr-3">Tesis</th>
+                        <th className="py-2 pr-3">İlçe</th>
+                        <th className="py-2 pr-3">Rezervasyon</th>
+                        <th className="py-2 pr-3">Ciro</th>
+                        <th className="py-2">Doluluk</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {reportRows.map((row) => (
+                        <tr key={row.facilityId} className="border-b border-white/5">
+                          <td className="py-2.5 pr-3 font-bold text-white">
+                            {row.facilityName}
+                          </td>
+                          <td className="py-2.5 pr-3 text-slate-300">{row.district}</td>
+                          <td className="py-2.5 pr-3 text-slate-200">{row.bookingCount}</td>
+                          <td className="py-2.5 pr-3 font-bold text-emerald-400">
+                            {row.revenue.toLocaleString('tr-TR')} TL
+                          </td>
+                          <td className="py-2.5 font-semibold text-sky-300">%{row.occupancy}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {ownerSection === 'notifications' && (
+              <div className="space-y-3 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-base font-bold text-white">
+                    Bildirimler ({unreadNotifCount} Okunmamış)
+                  </h2>
+                  {unreadNotifCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleMarkAllNotificationsRead}
+                      className="rounded-lg bg-emerald-500/20 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/30"
+                    >
+                      Tümünü Okundu İşaretle
+                    </button>
+                  )}
+                </div>
+
+                {ownerNotifications.length === 0 ? (
+                  <p className="text-xs text-slate-400">Henüz bildirim bulunmuyor.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {ownerNotifications.map((n) => (
+                      <div
+                        key={n.id}
+                        className={`flex items-center justify-between gap-3 rounded-xl border p-3 text-xs ${
+                          n.read
+                            ? 'border-white/5 bg-slate-900/50 text-slate-400'
+                            : 'border-emerald-400/30 bg-emerald-500/10 text-white'
+                        }`}
+                      >
+                        <div>
+                          <div className="font-bold">{n.title}</div>
+                          <div className="mt-0.5 text-[11px] opacity-85">{n.body}</div>
+                        </div>
+                        {!n.read && (
+                          <button
+                            type="button"
+                            onClick={() => handleMarkNotificationRead(n.id)}
+                            className="rounded-lg bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-slate-700"
+                          >
+                            Okundu
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {ownerSection === 'pricing' && (
               <div className="grid gap-6 xl:grid-cols-12">
@@ -4370,24 +5696,6 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                   İşletme Profilini Kaydet
                 </button>
               </form>
-            )}
-
-            {![
-              'overview',
-              'calendar',
-              'bookings',
-              'facilities',
-              'pricing',
-              'settings',
-            ].includes(ownerSection) && (
-              <div className="space-y-2 rounded-2xl border border-white/10 bg-[#0D1520]/90 p-5">
-                <h2 className="text-base font-bold text-white">
-                  {OWNER_MENU_ITEMS.find((m) => m.key === ownerSection)?.label}
-                </h2>
-                <p className="text-xs text-slate-400">
-                  Bu modülü sıradaki aşamada mevcut Firestore verileriniz ve finans/rapor/müşteri kurallarınızla tam aktif hale getireceğiz.
-                </p>
-              </div>
             )}
           </div>
         </div>
