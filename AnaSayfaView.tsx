@@ -50,13 +50,12 @@ interface MatchRoomDoc {
   isPrivate?: boolean;
   inviteCode?: string;
   matchDate?: string;
-  startTime?: string;
-  pitchName?: string;
 }
 
 interface FacilityDoc {
   id: string;
   name: string;
+  ownerUid?: string;
   city?: string;
   district?: string;
   hourlyPrice?: number;
@@ -65,14 +64,14 @@ interface FacilityDoc {
   pitchFormat?: string;
   photos?: string[];
   isActive?: boolean;
-  verified?: boolean;
+  subscriptionActive?: boolean;
 }
 
 interface TournamentDoc {
   id: string;
   title?: string;
   name?: string;
-  status?: 'ongoing' | 'upcoming' | 'active' | 'open' | 'finished' | string;
+  status?: string;
   format?: string;
   participantsCount?: number;
   participants?: unknown[];
@@ -95,7 +94,6 @@ interface BookingDoc {
 interface PlayerCardDoc {
   id: string;
   ownerUid?: string;
-  userUid?: string;
   playerName?: string;
   name?: string;
   rating?: number | string;
@@ -105,8 +103,6 @@ interface PlayerCardDoc {
 interface NotificationDoc {
   id: string;
   recipientUid?: string;
-  userUid?: string;
-  type?: string;
   title: string;
   body?: string;
   message?: string;
@@ -191,7 +187,7 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
   const [inviteLink, setInviteLink] = useState('');
   const [creatingRoom, setCreatingRoom] = useState(false);
 
-  const [facilitySearch, setFacilitySearch] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
   const [selectedCity, setSelectedCity] = useState('ALL');
   const [selectedDistrict, setSelectedDistrict] = useState('ALL');
   const [selectedFormatFilter, setSelectedFormatFilter] = useState('ALL');
@@ -363,8 +359,25 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
       userMeta.businessName
   );
 
+  // Kullanıcının birincil kullanım rolü (birbirine karışmayan odaklı deneyim için)
+  const activeRole: 'admin' | 'owner' | 'player' = isSuperAdmin
+    ? 'admin'
+    : isFacilityOwner
+    ? 'owner'
+    : 'player';
+
+  const ownedFacilities = useMemo(() => {
+    if (!currentUser?.uid) return [];
+    return facilities.filter((f) => f.ownerUid === currentUser.uid);
+  }, [facilities, currentUser?.uid]);
+
+  const activeSubscriptionCount = useMemo(
+    () => facilities.filter((f) => Boolean(f.subscriptionActive)).length,
+    [facilities]
+  );
+
   const openRooms = useMemo(() => {
-    const q = facilitySearch.trim().toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
     return rooms.filter((r) => {
       const st = (r.status || 'open').toLowerCase();
       const open = st !== 'closed' && st !== 'finished' && st !== 'archived';
@@ -376,7 +389,7 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
         (r.creatorName || r.hostName || '').toLowerCase().includes(q)
       );
     });
-  }, [rooms, facilitySearch]);
+  }, [rooms, searchQuery]);
 
   const activeTournaments = useMemo(() => {
     return tournaments.filter((t) => {
@@ -411,7 +424,7 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
   );
 
   const filteredFacilities = useMemo(() => {
-    const q = facilitySearch.trim().toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
     return publishedFacilities.filter((f) => {
       if (selectedCity !== 'ALL' && (f.city || '').trim() !== selectedCity) return false;
       if (selectedDistrict !== 'ALL' && (f.district || '').trim() !== selectedDistrict)
@@ -433,7 +446,7 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
     selectedCity,
     selectedDistrict,
     selectedFormatFilter,
-    facilitySearch,
+    searchQuery,
   ]);
 
   const myRooms = useMemo(
@@ -545,20 +558,77 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  const roleHeaderCopy = {
+    admin: {
+      badge: 'PLATFORM YÖNETİMİ · SUPER ADMIN',
+      title: 'KadroKur Operasyon & Büyüme Merkezi',
+      subtitle:
+        'Oyuncu topluluğunu, halı saha pazaryerini, işletme aboneliklerini ve platform sağlığını tek yerden izle.',
+      primaryCta: 'Admin Paneline Git',
+      onPrimary: () => onNavigateSection('admin_panel'),
+      secondaryCta: 'Saha Pazarını İncele',
+      onSecondary: () => scrollToBlock('halisaha-pazari'),
+    },
+    owner: {
+      badge: 'İŞLETME SAHİBİ · TESİS & REZERVASYON',
+      title: `${
+        userMeta.facilityName || userMeta.businessName || 'Tesisin'
+      } İçin Dijital Saha & Randevu Vitrini`,
+      subtitle:
+        'Halı sahanı oyunculara vitrinde tanıt, saatlik randevu akışını yönet ve saha doluluğunu büyüt.',
+      primaryCta: 'İşletme / Randevu Paneline Git',
+      onPrimary: () => onNavigateSection('booking'),
+      secondaryCta: 'Vitrin Sahalarını Gör',
+      onSecondary: () => scrollToBlock('halisaha-pazari'),
+    },
+    player: {
+      badge: 'FUTBOL TOPLULUĞU & SAHA REZERVASYON PLATFORMU',
+      title: 'Kadronu Kur, Sahayı Ayır, Maça Çık',
+      subtitle:
+        '7v7/8v8 maç odaları ve turnuvalarla takımını kur; bölgedeki halı sahalardan kolayca randevu al.',
+      primaryCta: 'Halı Saha Bul & Randevu Al',
+      onPrimary: () => scrollToBlock('halisaha-pazari'),
+      secondaryCta: 'Hemen Maç Odası Kur',
+      onSecondary: () => {
+        setCreatePanelOpen(true);
+        setTimeout(() => scrollToBlock('hizli-mac-olustur'), 40);
+      },
+    },
+  }[activeRole];
+
   const sideItems: Array<{ key: MainNavSection; label: string; badge?: string; show: boolean }> = [
-    { key: 'home', label: 'Karşılama', show: true },
+    { key: 'home', label: 'Ana Sayfa', show: true },
     {
       key: 'rooms',
-      label: 'Odalar',
+      label: 'Maç Odaları',
       badge: openRooms.length > 0 ? String(openRooms.length) : undefined,
-      show: true,
+      show: activeRole !== 'owner',
     },
-    { key: 'booking', label: 'Randevu', show: true },
-    { key: 'tournaments', label: 'Turnuva', show: true },
-    { key: 'cards', label: 'Kart Stüdyosu', badge: 'FC27', show: true },
+    { key: 'booking', label: 'Saha Randevu', badge: 'SAHA', show: true },
+    {
+      key: 'tournaments',
+      label: 'Turnuvalar',
+      show: activeRole !== 'owner',
+    },
+    {
+      key: 'cards',
+      label: 'Kart Stüdyosu',
+      badge: 'FC27',
+      show: activeRole === 'player',
+    },
     { key: 'chat', label: 'Sohbet', show: true },
-    { key: 'owner_panel', label: 'İşletme Paneli', show: isFacilityOwner },
-    { key: 'admin_panel', label: 'Admin', badge: 'PRO', show: isSuperAdmin },
+    {
+      key: 'owner_panel',
+      label: 'İşletme Alanı',
+      badge: 'TESİS',
+      show: isFacilityOwner,
+    },
+    {
+      key: 'admin_panel',
+      label: 'Admin Paneli',
+      badge: 'ADMIN',
+      show: isSuperAdmin,
+    },
   ];
 
   return (
@@ -590,7 +660,7 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
                     KadroKur
                   </span>
                   <span className="block text-[10px] font-semibold text-emerald-400">
-                    LOBİ & ORGANİZASYON
+                    ORGANİZASYON & SAHA
                   </span>
                 </div>
               </button>
@@ -619,7 +689,7 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
                       }}
                       className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-xs font-bold transition ${
                         isActive
-                          ? 'border border-emerald-400/40 bg-emerald-500/15 text-emerald-300 shadow-[inset_0_0_12px_rgba(16,185,129,0.12)]'
+                          ? 'border border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
                           : 'text-slate-400 hover:bg-white/5 hover:text-white'
                       }`}
                     >
@@ -640,25 +710,27 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
                 })}
             </nav>
 
-            <div className="rounded-2xl border border-emerald-400/25 bg-gradient-to-br from-emerald-500/15 via-slate-900/90 to-slate-950 p-3.5">
-              <div className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">
-                FC27 Kart Stüdyosu
+            {activeRole === 'player' && (
+              <div className="rounded-2xl border border-emerald-400/25 bg-gradient-to-br from-emerald-500/15 via-slate-900/90 to-slate-950 p-3.5">
+                <div className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">
+                  FC27 Kart Stüdyosu
+                </div>
+                <p className="mt-1 text-[11px] leading-snug text-slate-300">
+                  Oyuncu kartını oluştur ve takımını öne çıkar.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSidebarOpenMobile(false);
+                    if (onOpenCardStudio) onOpenCardStudio('create');
+                    else onNavigateSection('cards');
+                  }}
+                  className="mt-2.5 w-full rounded-xl bg-emerald-500 py-1.5 text-[11px] font-extrabold text-slate-950 hover:bg-emerald-400"
+                >
+                  Kart Stüdyosunu Aç
+                </button>
               </div>
-              <p className="mt-1 text-[11px] leading-snug text-slate-300">
-                Oyuncu kartını oluştur veya koleksiyonuna devam et.
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setSidebarOpenMobile(false);
-                  if (onOpenCardStudio) onOpenCardStudio('create');
-                  else onNavigateSection('cards');
-                }}
-                className="mt-2.5 w-full rounded-xl bg-emerald-500 py-1.5 text-[11px] font-extrabold text-slate-950 hover:bg-emerald-400"
-              >
-                Kart Stüdyosunu Aç
-              </button>
-            </div>
+            )}
           </div>
 
           <div className="space-y-2 border-t border-white/10 pt-3">
@@ -668,7 +740,7 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
                   type="button"
                   onClick={() => {
                     setSidebarOpenMobile(false);
-                    scrollToBlock('kisisel-merkez');
+                    scrollToBlock('rol-merkezi');
                   }}
                   className="flex w-full items-center gap-2.5 rounded-xl bg-white/5 px-2.5 py-2 text-left hover:bg-white/10"
                 >
@@ -689,8 +761,12 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
                     <div className="truncate text-xs font-bold text-white">
                       {currentUser.displayName || 'KadroKur Üyesi'}
                     </div>
-                    <div className="truncate text-[10px] text-slate-400">
-                      {currentUser.email || 'Aktif'}
+                    <div className="truncate text-[10px] text-emerald-400">
+                      {activeRole === 'admin'
+                        ? 'Platform Yöneticisi'
+                        : activeRole === 'owner'
+                        ? 'İşletme Sahibi'
+                        : 'Oyuncu Hesabı'}
                     </div>
                   </div>
                 </button>
@@ -742,9 +818,9 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
 
                 <input
                   type="text"
-                  value={facilitySearch}
-                  onChange={(e) => setFacilitySearch(e.target.value)}
-                  placeholder="Maç odası, halı saha, ilçe veya format ara..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Halı saha, ilçe, maç odası veya format ara..."
                   className="w-full max-w-md rounded-xl border border-white/10 bg-[#0C1322] px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:border-emerald-400/50 focus:outline-none"
                 />
               </div>
@@ -772,7 +848,7 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
                       <div className="absolute right-0 mt-2 w-80 rounded-2xl border border-white/15 bg-[#0C1322] p-3.5 shadow-2xl">
                         <div className="mb-2 flex items-center justify-between border-b border-white/10 pb-2">
                           <span className="text-xs font-bold text-white">
-                            Bildirim Merkezi ({unreadCount} yeni)
+                            Bildirimler ({unreadCount})
                           </span>
                           {unreadCount > 0 && (
                             <button
@@ -780,13 +856,13 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
                               onClick={handleMarkAllNotificationsRead}
                               className="text-[11px] font-semibold text-emerald-400 hover:underline"
                             >
-                              Tümünü Okundu Yap
+                              Okundu Yap
                             </button>
                           )}
                         </div>
                         {notifications.length === 0 ? (
                           <p className="py-4 text-center text-xs text-slate-400">
-                            Yeni bildiriminiz bulunmuyor.
+                            Bildirim bulunmuyor.
                           </p>
                         ) : (
                           <div className="max-h-64 space-y-2 overflow-y-auto">
@@ -843,11 +919,11 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
                           type="button"
                           onClick={() => {
                             setProfileMenuOpen(false);
-                            scrollToBlock('kisisel-merkez');
+                            scrollToBlock('rol-merkezi');
                           }}
                           className="mt-1 block w-full rounded-xl px-3 py-2 text-left text-xs font-medium text-slate-200 hover:bg-white/5"
                         >
-                          Kişisel Merkezim
+                          Alanım & Özetim
                         </button>
                         <button
                           type="button"
@@ -901,45 +977,60 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
               </div>
             )}
 
-            {/* BÜYÜK HERO BANNER */}
+            {/* PROFESYONEL PLATFORM HERO + SIKISMAYAN 4'LÜ CANLI SAYAÇ */}
             <section className="overflow-hidden rounded-3xl border border-emerald-400/20 bg-gradient-to-r from-[#0B172A] via-[#0C1D24] to-[#081518] p-6 sm:p-8">
-              <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-center">
-                <div className="max-w-2xl space-y-2.5">
-                  <span className="inline-block rounded-lg border border-emerald-400/30 bg-emerald-500/15 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-emerald-300">
-                    {currentUser
-                      ? `Hoş Geldin, ${currentUser.displayName || currentUser.email || 'Oyuncu'}`
-                      : 'KadroKur Stadyum Lobisi'}
-                  </span>
-                  <h1 className="text-2xl font-black tracking-tight text-white sm:text-4xl">
-                    Futbolun Dijital Sahasına Hoş Geldin!
-                  </h1>
-                  <p className="text-xs leading-relaxed text-slate-300 sm:text-sm">
-                    Kadronu kur, arkadaşlarınla sahaya çık, turnuvalara katıl ve futbol
-                    deneyimini KadroKur ile yaşa.
-                  </p>
+              <div className="space-y-6">
+                <div className="flex flex-col justify-between gap-5 lg:flex-row lg:items-end">
+                  <div className="max-w-3xl space-y-2.5">
+                    <span className="inline-block rounded-lg border border-emerald-400/30 bg-emerald-500/15 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-emerald-300">
+                      {roleHeaderCopy.badge}
+                    </span>
+                    <h1 className="text-2xl font-black tracking-tight text-white sm:text-4xl">
+                      {roleHeaderCopy.title}
+                    </h1>
+                    <p className="text-xs leading-relaxed text-slate-300 sm:text-sm">
+                      {roleHeaderCopy.subtitle}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2.5">
+                    <button
+                      type="button"
+                      onClick={roleHeaderCopy.onPrimary}
+                      className="rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-black text-slate-950 transition hover:bg-emerald-400"
+                    >
+                      {roleHeaderCopy.primaryCta}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={roleHeaderCopy.onSecondary}
+                      className="rounded-xl border border-white/15 bg-slate-900/90 px-4 py-2.5 text-xs font-bold text-white transition hover:border-emerald-400/40"
+                    >
+                      {roleHeaderCopy.secondaryCta}
+                    </button>
+                  </div>
                 </div>
 
-                {/* CANLI 4 İSTATİSTİK */}
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-2">
-                  <div className="rounded-2xl border border-white/10 bg-[#070C15]/80 px-4 py-3">
-                    <div className="text-[11px] text-slate-400">Kayıtlı Oyuncu</div>
-                    <div className="text-xl font-black text-white">{usersCount}</div>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="rounded-2xl border border-white/10 bg-[#070C15]/80 px-4 py-3.5">
+                    <div className="text-xs text-slate-400">Kayıtlı Oyuncu</div>
+                    <div className="mt-1 text-2xl font-black text-white">{usersCount}</div>
                   </div>
-                  <div className="rounded-2xl border border-white/10 bg-[#070C15]/80 px-4 py-3">
-                    <div className="text-[11px] text-slate-400">Açık Maç Odası</div>
-                    <div className="text-xl font-black text-emerald-400">
+                  <div className="rounded-2xl border border-white/10 bg-[#070C15]/80 px-4 py-3.5">
+                    <div className="text-xs text-slate-400">Açık Maç Odası</div>
+                    <div className="mt-1 text-2xl font-black text-emerald-400">
                       {loadingRooms ? '...' : openRooms.length}
                     </div>
                   </div>
-                  <div className="rounded-2xl border border-white/10 bg-[#070C15]/80 px-4 py-3">
-                    <div className="text-[11px] text-slate-400">Aktif Turnuva</div>
-                    <div className="text-xl font-black text-white">
+                  <div className="rounded-2xl border border-white/10 bg-[#070C15]/80 px-4 py-3.5">
+                    <div className="text-xs text-slate-400">Aktif Turnuva</div>
+                    <div className="mt-1 text-2xl font-black text-white">
                       {loadingTournaments ? '...' : activeTournaments.length}
                     </div>
                   </div>
-                  <div className="rounded-2xl border border-white/10 bg-[#070C15]/80 px-4 py-3">
-                    <div className="text-[11px] text-slate-400">Yayındaki Saha</div>
-                    <div className="text-xl font-black text-emerald-400">
+                  <div className="rounded-2xl border border-white/10 bg-[#070C15]/80 px-4 py-3.5">
+                    <div className="text-xs text-slate-400">Yayındaki Halı Saha</div>
+                    <div className="mt-1 text-2xl font-black text-emerald-400">
                       {loadingFacilities ? '...' : publishedFacilities.length}
                     </div>
                   </div>
@@ -947,100 +1038,183 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
               </div>
             </section>
 
-            {/* YAN YANA LOBİ HIZLI İŞLEM KARTLARI */}
+            {/* ROL BAZLI ÖZEL MERKEZ (OYUNCU / İŞLETME SAHİBİ / SUPER ADMIN BİRBİRİNE KARIŞMAZ) */}
             <section
-              aria-label="Hızlı işlem modları"
-              className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5"
+              id="rol-merkezi"
+              className="rounded-3xl border border-white/10 bg-[#0B1220]/85 p-5"
             >
-              <button
-                type="button"
-                onClick={() => {
-                  setCreatePanelOpen((p) => !p);
-                  setTimeout(() => scrollToBlock('hizli-mac-olustur'), 40);
-                }}
-                className="group relative flex flex-col justify-between rounded-2xl border border-emerald-400/50 bg-gradient-to-b from-emerald-500/20 to-[#0B1220] p-4 text-left transition hover:-translate-y-0.5 hover:border-emerald-400"
-              >
-                <span className="w-fit rounded-md bg-amber-400 px-1.5 py-0.5 text-[10px] font-black text-slate-950">
-                  7v7 HIZLI
-                </span>
-                <div className="mt-4">
-                  <div className="text-sm font-black text-white">Kadro Oluştur</div>
-                  <div className="mt-0.5 text-[11px] text-slate-300">
-                    Maç odası aç ve davet et
+              {activeRole === 'admin' && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="rounded-md bg-emerald-500/20 px-2 py-0.5 text-[10px] font-black text-emerald-300">
+                        SUPER ADMIN KONTROL ÖZETİ
+                      </span>
+                      <h2 className="mt-1 text-base font-black text-white">
+                        Platform Sağlık ve Abonelik Durumu
+                      </h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateSection('admin_panel')}
+                      className="rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                    >
+                      Tam Yönetim Paneli →
+                    </button>
                   </div>
-                </div>
-              </button>
 
-              <button
-                type="button"
-                onClick={() => scrollToBlock('aktif-mac-odalari')}
-                className="group flex flex-col justify-between rounded-2xl border border-white/10 bg-[#0B1220]/90 p-4 text-left transition hover:-translate-y-0.5 hover:border-emerald-400/40"
-              >
-                <span className="w-fit rounded-md bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
-                  CANLI ({openRooms.length})
-                </span>
-                <div className="mt-4">
-                  <div className="text-sm font-black text-white">Online Maça Katıl</div>
-                  <div className="mt-0.5 text-[11px] text-slate-400">
-                    Açık odalara bağlan
+                  <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                    <div className="rounded-2xl border border-white/10 bg-[#080D17] p-4">
+                      <div className="text-xs text-slate-400">Toplam Tesis</div>
+                      <div className="mt-1 text-2xl font-black text-white">
+                        {facilities.length}
+                      </div>
+                    </div>
+                    <div className="rounded-2xl border border-white/10 bg-[#080D17] p-4">
+                      <div className="text-xs text-slate-400">Aktif Abonelik</div>
+                      <div className="mt-1 text-2xl font-black text-emerald-400">
+                        {activeSubscriptionCount}
+                      </div>
+                    </div>
+                    <div className="rounded-2xl border border-white/10 bg-[#080D17] p-4">
+                      <div className="text-xs text-slate-400">Açık Maç Odaları</div>
+                      <div className="mt-1 text-2xl font-black text-white">
+                        {openRooms.length}
+                      </div>
+                    </div>
+                    <div className="rounded-2xl border border-white/10 bg-[#080D17] p-4">
+                      <div className="text-xs text-slate-400">Aktif Turnuvalar</div>
+                      <div className="mt-1 text-2xl font-black text-emerald-400">
+                        {activeTournaments.length}
+                      </div>
+                    </div>
                   </div>
                 </div>
-              </button>
+              )}
 
-              <button
-                type="button"
-                onClick={() => scrollToBlock('halisaha-kesfet')}
-                className="group flex flex-col justify-between rounded-2xl border border-white/10 bg-[#0B1220]/90 p-4 text-left transition hover:-translate-y-0.5 hover:border-emerald-400/40"
-              >
-                <span className="w-fit rounded-md bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-bold text-sky-300">
-                  SAHA ({publishedFacilities.length})
-                </span>
-                <div className="mt-4">
-                  <div className="text-sm font-black text-white">Halı Saha Bul</div>
-                  <div className="mt-0.5 text-[11px] text-slate-400">
-                    Saat seç ve randevu al
+              {activeRole === 'owner' && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="rounded-md bg-sky-500/20 px-2 py-0.5 text-[10px] font-black text-sky-300">
+                        İŞLETME SAHİBİ MERKEZİ
+                      </span>
+                      <h2 className="mt-1 text-base font-black text-white">
+                        Tesis Vitrini & Randevu Operasyonu
+                      </h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateSection('booking')}
+                      className="rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                    >
+                      Randevu & Tesis Yönetimi →
+                    </button>
                   </div>
-                </div>
-              </button>
 
-              <button
-                type="button"
-                onClick={() => scrollToBlock('turnuva-merkezi')}
-                className="group flex flex-col justify-between rounded-2xl border border-white/10 bg-[#0B1220]/90 p-4 text-left transition hover:-translate-y-0.5 hover:border-emerald-400/40"
-              >
-                <span className="w-fit rounded-md bg-purple-500/20 px-1.5 py-0.5 text-[10px] font-bold text-purple-300">
-                  LİG & KUPA
-                </span>
-                <div className="mt-4">
-                  <div className="text-sm font-black text-white">Turnuvaları Keşfet</div>
-                  <div className="mt-0.5 text-[11px] text-slate-400">
-                    Aktif turnuvalara katıl
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div className="rounded-2xl border border-white/10 bg-[#080D17] p-4">
+                      <div className="text-xs text-slate-400">Kayıtlı Tesisim</div>
+                      <div className="mt-1 text-2xl font-black text-emerald-400">
+                        {ownedFacilities.length}
+                      </div>
+                    </div>
+                    <div className="rounded-2xl border border-white/10 bg-[#080D17] p-4">
+                      <div className="text-xs text-slate-400">Platformdaki Yayında Saha</div>
+                      <div className="mt-1 text-2xl font-black text-white">
+                        {publishedFacilities.length}
+                      </div>
+                    </div>
+                    <div className="rounded-2xl border border-white/10 bg-[#080D17] p-4">
+                      <div className="text-xs text-slate-400">Bekleyen Bildirim</div>
+                      <div className="mt-1 text-2xl font-black text-amber-300">
+                        {unreadCount}
+                      </div>
+                    </div>
                   </div>
                 </div>
-              </button>
+              )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  if (onOpenCardStudio) onOpenCardStudio('create');
-                  else onNavigateSection('cards');
-                }}
-                className="group col-span-2 flex flex-col justify-between rounded-2xl border border-white/10 bg-[#0B1220]/90 p-4 text-left transition hover:-translate-y-0.5 hover:border-emerald-400/40 sm:col-span-1"
-              >
-                <span className="w-fit rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
-                  FC27
-                </span>
-                <div className="mt-4">
-                  <div className="text-sm font-black text-white">Kart Stüdyosu</div>
-                  <div className="mt-0.5 text-[11px] text-slate-400">
-                    Oyuncu kartı tasarla
+              {activeRole === 'player' && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="rounded-md bg-emerald-500/20 px-2 py-0.5 text-[10px] font-black text-emerald-300">
+                        OYUNCU MERKEZİ
+                      </span>
+                      <h2 className="mt-1 text-base font-black text-white">
+                        Kadron, Randevuların ve Kartların
+                      </h2>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCreatePanelOpen(true);
+                          setTimeout(() => scrollToBlock('hizli-mac-olustur'), 40);
+                        }}
+                        className="rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                      >
+                        + Maç Odası Kur
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => scrollToBlock('halisaha-pazari')}
+                        className="rounded-xl border border-white/15 bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:border-emerald-400/40"
+                      >
+                        Saha Randevusu Al
+                      </button>
+                    </div>
                   </div>
+
+                  {!currentUser ? (
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#080D17] p-4">
+                      <p className="text-xs text-slate-300">
+                        Maç odalarına katılmak, saha randevusu almak ve oyuncu kartlarını
+                        kaydetmek için giriş yap.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => onRequireAuth('login')}
+                        className="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-extrabold text-slate-950"
+                      >
+                        Giriş Yap
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                      <div className="rounded-2xl border border-white/10 bg-[#080D17] p-4">
+                        <div className="text-xs text-slate-400">Açtığım Odalar</div>
+                        <div className="mt-1 text-2xl font-black text-emerald-400">
+                          {myRooms.length}
+                        </div>
+                      </div>
+                      <div className="rounded-2xl border border-white/10 bg-[#080D17] p-4">
+                        <div className="text-xs text-slate-400">Saha Randevularım</div>
+                        <div className="mt-1 text-2xl font-black text-white">
+                          {myBookings.length}
+                        </div>
+                      </div>
+                      <div className="rounded-2xl border border-white/10 bg-[#080D17] p-4">
+                        <div className="text-xs text-slate-400">Turnuvalarım</div>
+                        <div className="mt-1 text-2xl font-black text-white">
+                          {myTournaments.length}
+                        </div>
+                      </div>
+                      <div className="rounded-2xl border border-white/10 bg-[#080D17] p-4">
+                        <div className="text-xs text-slate-400">Oyuncu Kartlarım</div>
+                        <div className="mt-1 text-2xl font-black text-emerald-400">
+                          {myCards.length}
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
-              </button>
+              )}
             </section>
 
-            {/* HIZLI MAÇ OLUŞTURMA PANELİ */}
-            {createPanelOpen && (
+            {/* HIZLI MAÇ OLUŞTURMA PANELİ (OYUNCU / ADMIN) */}
+            {createPanelOpen && activeRole !== 'owner' && (
               <section
                 id="hizli-mac-olustur"
                 className="rounded-3xl border border-emerald-400/35 bg-[#0B1220] p-5"
@@ -1048,7 +1222,7 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
                 <div className="mb-3 flex items-center justify-between">
                   <div>
                     <h2 className="text-base font-black text-white">
-                      Hızlı Maç Oluştur (7v7)
+                      Hızlı Maç Odası Oluştur (7v7)
                     </h2>
                     <p className="text-xs text-slate-400">
                       7v7 maç düzenini koruyarak anında oda aç ve davet bağlantısı al.
@@ -1120,249 +1294,25 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
               </section>
             )}
 
-            {/* AKTİF MAÇ ODALARI */}
+            {/* 1. TİCARİ & REZERVASYON VİTRİNİ: HALI SAHA PAZARI */}
             <section
-              id="aktif-mac-odalari"
-              className="space-y-3 rounded-3xl border border-white/10 bg-[#0B1220]/85 p-5"
+              id="halisaha-pazari"
+              className="space-y-4 rounded-3xl border border-emerald-400/20 bg-[#0B1220]/90 p-5"
             >
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-base font-black text-white">Aktif Maç Odaları</h2>
+                  <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-black text-emerald-300">
+                    SAHA REZERVASYON & TESİS VİTRİNİ
+                  </span>
+                  <h2 className="mt-1 text-lg font-black text-white">
+                    Halı Saha Pazarı ve Randevu
+                  </h2>
                   <p className="text-xs text-slate-400">
-                    Açık odalara katıl veya kendi maç odanı hemen başlat.
+                    Şehir, ilçe ve saha formatına göre tesisleri incele, saatlik ücreti gör ve
+                    randevunu oluştur.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCreatePanelOpen(true);
-                    setTimeout(() => scrollToBlock('hizli-mac-olustur'), 40);
-                  }}
-                  className="rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
-                >
-                  + Oda Oluştur
-                </button>
-              </div>
 
-              {loadingRooms ? (
-                <div className="rounded-2xl bg-slate-900/60 p-6 text-center text-xs text-slate-400">
-                  Açık maç odaları yükleniyor...
-                </div>
-              ) : openRooms.length === 0 ? (
-                <div className="rounded-2xl border border-white/10 bg-[#080D17] p-6 text-center">
-                  <div className="text-sm font-bold text-white">
-                    Şu anda açık maç odası bulunmuyor
-                  </div>
-                  <p className="mt-1 text-xs text-slate-400">
-                    İlk maç odasını sen oluşturarak arkadaşlarını kadrona davet edebilirsin.
-                  </p>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                  {openRooms.slice(0, 6).map((room) => {
-                    const current = getRoomPlayerCount(room);
-                    const max = getRoomMaxPlayers(room);
-                    const missing = Math.max(0, max - current);
-                    const isFull = current >= max;
-
-                    return (
-                      <div
-                        key={room.id}
-                        className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#080D17] p-4 transition hover:border-emerald-400/35"
-                      >
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex items-center gap-2">
-                            <span className="truncate text-sm font-extrabold text-white">
-                              {room.title || room.name || '7v7 Maç Odası'}
-                            </span>
-                            <span
-                              className={`shrink-0 rounded-md px-2 py-0.5 text-[10px] font-bold ${
-                                isFull
-                                  ? 'bg-red-500/20 text-red-300'
-                                  : 'bg-emerald-500/20 text-emerald-300'
-                              }`}
-                            >
-                              {isFull ? 'Dolu' : 'Açık'}
-                            </span>
-                          </div>
-                          <div className="text-xs text-slate-400">
-                            Kurucu:{' '}
-                            <span className="text-slate-200">
-                              {room.creatorName || room.hostName || 'Üye'}
-                            </span>
-                          </div>
-                          <div className="flex flex-wrap gap-1.5 pt-0.5 text-[11px]">
-                            <span className="rounded bg-slate-900 px-2 py-0.5 font-bold text-emerald-300">
-                              {room.format || '7v7'}
-                            </span>
-                            <span className="rounded bg-slate-900 px-2 py-0.5 text-slate-300">
-                              {current}/{max} Oyuncu
-                            </span>
-                            <span className="rounded bg-slate-900 px-2 py-0.5 text-amber-300">
-                              {missing} Eksik
-                            </span>
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          disabled={isFull}
-                          onClick={() => {
-                            if (!currentUser) return onRequireAuth('login');
-                            if (onJoinRoom) onJoinRoom(room.id);
-                            else onNavigateSection('rooms');
-                          }}
-                          className={`shrink-0 rounded-xl px-3.5 py-2 text-xs font-extrabold ${
-                            isFull
-                              ? 'cursor-not-allowed bg-slate-800 text-slate-500'
-                              : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
-                          }`}
-                        >
-                          {isFull ? 'Kapalı' : 'Katıl'}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-
-            {/* TURNUVA MERKEZİ & KİŞİSEL MERKEZ */}
-            <div className="grid gap-5 lg:grid-cols-12">
-              <section
-                id="turnuva-merkezi"
-                className="space-y-3 rounded-3xl border border-white/10 bg-[#0B1220]/85 p-5 lg:col-span-7"
-              >
-                <div className="flex items-center justify-between">
-                  <h2 className="text-base font-black text-white">Turnuva Merkezi</h2>
-                  <button
-                    type="button"
-                    onClick={() => onNavigateSection('tournaments')}
-                    className="text-xs font-bold text-emerald-400 hover:underline"
-                  >
-                    Tümünü Gör →
-                  </button>
-                </div>
-
-                {loadingTournaments ? (
-                  <div className="rounded-2xl bg-slate-900/60 p-5 text-center text-xs text-slate-400">
-                    Turnuvalar yükleniyor...
-                  </div>
-                ) : activeTournaments.length === 0 ? (
-                  <div className="rounded-2xl border border-white/10 bg-[#080D17] p-5 text-center text-xs text-slate-400">
-                    Şu anda aktif veya yaklaşan turnuva bulunmuyor.
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {activeTournaments.slice(0, 4).map((t) => {
-                      const count =
-                        typeof t.participantsCount === 'number'
-                          ? t.participantsCount
-                          : Array.isArray(t.participants)
-                          ? t.participants.length
-                          : 0;
-                      const joined = currentUser?.uid
-                        ? Array.isArray(t.registeredUids) &&
-                          t.registeredUids.includes(currentUser.uid)
-                        : false;
-
-                      return (
-                        <div
-                          key={t.id}
-                          className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#080D17] px-4 py-3"
-                        >
-                          <div>
-                            <div className="text-xs font-extrabold text-white sm:text-sm">
-                              {t.title || t.name || 'Turnuva'}
-                            </div>
-                            <div className="mt-0.5 text-[11px] text-slate-400">
-                              {t.format || '7v7'} · {count} Katılımcı ·{' '}
-                              {joined ? 'Kayıtlı' : 'Açık'}
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!currentUser) return onRequireAuth('login');
-                              if (onJoinTournament) onJoinTournament(t.id);
-                              else onNavigateSection('tournaments');
-                            }}
-                            className="rounded-xl bg-emerald-500 px-3 py-1.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
-                          >
-                            {joined ? 'Detay' : 'Katıl'}
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-
-              <section
-                id="kisisel-merkez"
-                className="space-y-3 rounded-3xl border border-white/10 bg-[#0B1220]/85 p-5 lg:col-span-5"
-              >
-                <h2 className="text-base font-black text-white">
-                  Kişisel Kullanıcı Merkezi
-                </h2>
-
-                {!currentUser ? (
-                  <div className="space-y-3 rounded-2xl border border-white/10 bg-[#080D17] p-5 text-center">
-                    <p className="text-xs text-slate-400">
-                      Odaların, randevuların, turnuvaların ve oyuncu kartların hesabına
-                      giriş yaptığında görünür.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => onRequireAuth('login')}
-                      className="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-extrabold text-slate-950"
-                    >
-                      Giriş Yap
-                    </button>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div className="rounded-2xl border border-white/10 bg-[#080D17] p-3.5">
-                      <div className="text-[11px] text-slate-400">Açtığım Odalar</div>
-                      <div className="mt-1 text-xl font-black text-emerald-400">
-                        {myRooms.length}
-                      </div>
-                    </div>
-                    <div className="rounded-2xl border border-white/10 bg-[#080D17] p-3.5">
-                      <div className="text-[11px] text-slate-400">Randevularım</div>
-                      <div className="mt-1 text-xl font-black text-white">
-                        {myBookings.length}
-                      </div>
-                    </div>
-                    <div className="rounded-2xl border border-white/10 bg-[#080D17] p-3.5">
-                      <div className="text-[11px] text-slate-400">Turnuvalarım</div>
-                      <div className="mt-1 text-xl font-black text-white">
-                        {myTournaments.length}
-                      </div>
-                    </div>
-                    <div className="rounded-2xl border border-white/10 bg-[#080D17] p-3.5">
-                      <div className="text-[11px] text-slate-400">Kartlarım</div>
-                      <div className="mt-1 text-xl font-black text-emerald-400">
-                        {myCards.length}
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </section>
-            </div>
-
-            {/* HALI SAHA KEŞFET */}
-            <section
-              id="halisaha-kesfet"
-              className="space-y-4 rounded-3xl border border-white/10 bg-[#0B1220]/85 p-5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-base font-black text-white">Halı Saha Keşfet</h2>
-                  <p className="text-xs text-slate-400">
-                    Yayındaki tesisleri filtrele ve randevu akışına geç.
-                  </p>
-                </div>
                 <div className="flex flex-wrap gap-2">
                   <select
                     value={selectedCity}
@@ -1401,6 +1351,13 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
                     <option value="8v8">8v8</option>
                     <option value="6v6">6v6</option>
                   </select>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateSection('booking')}
+                    className="rounded-xl bg-emerald-500 px-3.5 py-1.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                  >
+                    Randevu Ekranı →
+                  </button>
                 </div>
               </div>
 
@@ -1427,7 +1384,7 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
                           if (onSelectFacility) onSelectFacility(fac.id);
                           else onNavigateSection('booking');
                         }}
-                        className="cursor-pointer overflow-hidden rounded-2xl border border-white/10 bg-[#080D17] transition hover:-translate-y-0.5 hover:border-emerald-400/40"
+                        className="cursor-pointer overflow-hidden rounded-2xl border border-white/10 bg-[#080D17] transition hover:-translate-y-0.5 hover:border-emerald-400/45"
                       >
                         {photo ? (
                           <img
@@ -1440,7 +1397,7 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
                             {fac.pitchFormat || '7v7'} · {openH}:00 - {closeH}:00
                           </div>
                         )}
-                        <div className="space-y-1.5 p-4">
+                        <div className="space-y-2 p-4">
                           <div className="flex items-start justify-between gap-2">
                             <h3 className="text-sm font-extrabold text-white">
                               {fac.name}
@@ -1453,11 +1410,9 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
                             {[fac.city, fac.district].filter(Boolean).join(' / ') ||
                               'Konum belirtilmedi'}
                           </div>
-                          <div className="flex justify-between pt-1 text-[11px] text-slate-300">
+                          <div className="flex items-center justify-between pt-1 text-[11px] text-slate-300">
                             <span>Format: {fac.pitchFormat || '7v7'}</span>
-                            <span>
-                              Saat: {openH}:00 - {closeH}:00
-                            </span>
+                            <span className="font-bold text-emerald-400">Randevu Al →</span>
                           </div>
                         </div>
                       </div>
@@ -1466,6 +1421,157 @@ export const AnaSayfaView: React.FC<AnaSayfaViewProps> = ({
                 </div>
               )}
             </section>
+
+            {/* 2. TOPLULUK VİTRİNİ: AKTİF MAÇ ODALARI & TURNUVA MERKEZİ */}
+            <div className="grid gap-5 lg:grid-cols-12">
+              <section
+                id="aktif-mac-odalari"
+                className="space-y-3 rounded-3xl border border-white/10 bg-[#0B1220]/85 p-5 lg:col-span-7"
+              >
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-base font-black text-white">Aktif Maç Odaları</h2>
+                    <p className="text-xs text-slate-400">
+                      Açık odalara katıl veya yeni oda oluştur.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreatePanelOpen(true);
+                      setTimeout(() => scrollToBlock('hizli-mac-olustur'), 40);
+                    }}
+                    className="rounded-xl bg-emerald-500 px-3 py-1.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                  >
+                    + Oda Kur
+                  </button>
+                </div>
+
+                {loadingRooms ? (
+                  <div className="rounded-2xl bg-slate-900/60 p-6 text-center text-xs text-slate-400">
+                    Odalar yükleniyor...
+                  </div>
+                ) : openRooms.length === 0 ? (
+                  <div className="rounded-2xl border border-white/10 bg-[#080D17] p-6 text-center">
+                    <div className="text-sm font-bold text-white">
+                      Şu anda açık maç odası bulunmuyor
+                    </div>
+                    <p className="mt-1 text-xs text-slate-400">
+                      İlk maç odasını sen kurarak takım arkadaşlarını davet edebilirsin.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {openRooms.slice(0, 4).map((room) => {
+                      const current = getRoomPlayerCount(room);
+                      const max = getRoomMaxPlayers(room);
+                      const missing = Math.max(0, max - current);
+                      const isFull = current >= max;
+
+                      return (
+                        <div
+                          key={room.id}
+                          className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#080D17] p-3.5"
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-extrabold text-white sm:text-sm">
+                              {room.title || room.name || '7v7 Maç Odası'}
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-slate-400">
+                              {room.format || '7v7'} · {current}/{max} Oyuncu · {missing} Eksik
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isFull}
+                            onClick={() => {
+                              if (!currentUser) return onRequireAuth('login');
+                              if (onJoinRoom) onJoinRoom(room.id);
+                              else onNavigateSection('rooms');
+                            }}
+                            className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-extrabold ${
+                              isFull
+                                ? 'cursor-not-allowed bg-slate-800 text-slate-500'
+                                : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                            }`}
+                          >
+                            {isFull ? 'Dolu' : 'Katıl'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              <section
+                id="turnuva-merkezi"
+                className="space-y-3 rounded-3xl border border-white/10 bg-[#0B1220]/85 p-5 lg:col-span-5"
+              >
+                <div className="flex items-center justify-between">
+                  <h2 className="text-base font-black text-white">Turnuva Merkezi</h2>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateSection('tournaments')}
+                    className="text-xs font-bold text-emerald-400 hover:underline"
+                  >
+                    Tümünü Gör →
+                  </button>
+                </div>
+
+                {loadingTournaments ? (
+                  <div className="rounded-2xl bg-slate-900/60 p-5 text-center text-xs text-slate-400">
+                    Turnuvalar yükleniyor...
+                  </div>
+                ) : activeTournaments.length === 0 ? (
+                  <div className="rounded-2xl border border-white/10 bg-[#080D17] p-5 text-center text-xs text-slate-400">
+                    Şu anda aktif veya yaklaşan turnuva bulunmuyor.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {activeTournaments.slice(0, 4).map((t) => {
+                      const count =
+                        typeof t.participantsCount === 'number'
+                          ? t.participantsCount
+                          : Array.isArray(t.participants)
+                          ? t.participants.length
+                          : 0;
+                      const joined = currentUser?.uid
+                        ? Array.isArray(t.registeredUids) &&
+                          t.registeredUids.includes(currentUser.uid)
+                        : false;
+
+                      return (
+                        <div
+                          key={t.id}
+                          className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#080D17] px-3.5 py-3"
+                        >
+                          <div>
+                            <div className="text-xs font-extrabold text-white">
+                              {t.title || t.name || 'Turnuva'}
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-slate-400">
+                              {t.format || '7v7'} · {count} Katılımcı
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!currentUser) return onRequireAuth('login');
+                              if (onJoinTournament) onJoinTournament(t.id);
+                              else onNavigateSection('tournaments');
+                            }}
+                            className="rounded-xl bg-emerald-500 px-3 py-1.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                          >
+                            {joined ? 'Detay' : 'Katıl'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            </div>
           </main>
         </div>
       </div>
