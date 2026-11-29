@@ -1,385 +1,387 @@
-import React, { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
-import { useAuth } from '../contexts/AuthContext';
-import { useToast } from '../contexts/ToastContext';
-import { compressImageFile, formatFirestoreTimestamp, initialsOf, safeImageUrl } from '../utils/helpers';
+import React, { useState } from "react";
+import {
+  createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  updateProfile,
+} from "firebase/auth";
+import { doc, getDoc, serverTimestamp, setDoc } from "firebase/firestore";
+import { auth, db, googleProvider, handleFirestoreError, OperationType } from "../firebase";
+
+export type AuthMode = "login" | "register" | "business" | "reset";
+export type AccountRoleType = "player" | "facility_owner";
 
 interface AuthModalProps {
-  open: boolean;
+  isOpen: boolean;
+  initialMode?: AuthMode;
   onClose: () => void;
+  onSuccess?: (accountType: AccountRoleType) => void;
 }
 
-type AuthTab = 'login' | 'register' | 'reset';
+export const AuthModal: React.FC<AuthModalProps> = ({
+  isOpen,
+  initialMode = "login",
+  onClose,
+  onSuccess,
+}) => {
+  const [mode, setMode] = useState<AuthMode>(initialMode);
+  const [fullName, setFullName] = useState("");
+  const [facilityName, setFacilityName] = useState("");
+  const [cityDistrict, setCityDistrict] = useState("");
+  const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
-export function AuthModal({ open, onClose }: AuthModalProps) {
-  const {
-    user,
-    profile,
-    isAdmin,
-    loginWithGoogle,
-    loginWithEmail,
-    registerWithEmail,
-    sendResetEmail,
-    updateUserProfile,
-    logout,
-  } = useAuth();
-  const { showToast } = useToast();
-
-  const [tab, setTab] = useState<AuthTab>('login');
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [editName, setEditName] = useState('');
-  const [editPhoto, setEditPhoto] = useState('');
-  const [feedback, setFeedback] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    if (profile) {
-      setEditName(profile.name);
-      setEditPhoto(profile.photoData || '');
+  React.useEffect(() => {
+    if (isOpen) {
+      setMode(initialMode);
+      setErrorMsg(null);
+      setInfoMsg(null);
     }
-    setFeedback('');
-  }, [profile, open]);
+  }, [isOpen, initialMode]);
 
-  if (!open) return null;
+  if (!isOpen) return null;
 
-  const handleGoogle = async () => {
-    setBusy(true);
-    setFeedback('');
+  const isBusinessMode = mode === "business";
+  const isRegisterMode = mode === "register" || mode === "business";
+
+  const ensureUserProfile = async (
+    uid: string,
+    userEmail: string | null,
+    displayName: string | null,
+    selectedType: AccountRoleType
+  ): Promise<AccountRoleType> => {
+    const userRef = doc(db, "users", uid);
     try {
-      await loginWithGoogle();
-      showToast('Google hesabıyla oturum açıldı.', 'success');
-      onClose();
-    } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Google girişi başarısız.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleEmailLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setFeedback('');
-    try {
-      await loginWithEmail(email.trim(), password);
-      showToast('Giriş başarılı.', 'success');
-      onClose();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('operation-not-allowed')) {
-        setFeedback(
-          'E-posta/Şifre girişi Firebase Console > Authentication bölümünde henüz etkinleştirilmemiş. Google ile tek tıkla giriş yapabilirsiniz.'
-        );
-      } else {
-        setFeedback('Giriş hatası: ' + msg);
+      const snap = await getDoc(userRef);
+      if (!snap.exists()) {
+        const finalType: AccountRoleType = selectedType;
+        await setDoc(userRef, {
+          uid,
+          email: userEmail || "",
+          displayName: displayName || userEmail?.split("@")[0] || "Kullanıcı",
+          accountType: finalType,
+          role: finalType === "facility_owner" ? "facility_owner" : "user",
+          isAdmin: false,
+          facilityName: finalType === "facility_owner" ? facilityName.trim() : "",
+          cityDistrict: finalType === "facility_owner" ? cityDistrict.trim() : "",
+          phone: phone.trim(),
+          subscriptionStatus: finalType === "facility_owner" ? "trial_free" : "none",
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return finalType;
       }
-    } finally {
-      setBusy(false);
+
+      const existingData = snap.data() as {
+        accountType?: AccountRoleType;
+        role?: string;
+        facilityName?: string;
+        cityDistrict?: string;
+        phone?: string;
+      };
+
+      const resolvedType: AccountRoleType =
+        selectedType === "facility_owner" ||
+        existingData.accountType === "facility_owner" ||
+        existingData.role === "facility_owner"
+          ? "facility_owner"
+          : "player";
+
+      await setDoc(
+        userRef,
+        {
+          email: userEmail || "",
+          displayName: displayName || existingData.accountType || userEmail?.split("@")[0] || "Kullanıcı",
+          accountType: resolvedType,
+          role: resolvedType === "facility_owner" ? "facility_owner" : "user",
+          facilityName:
+            resolvedType === "facility_owner"
+              ? facilityName.trim() || existingData.facilityName || ""
+              : existingData.facilityName || "",
+          cityDistrict:
+            resolvedType === "facility_owner"
+              ? cityDistrict.trim() || existingData.cityDistrict || ""
+              : existingData.cityDistrict || "",
+          phone: phone.trim() || existingData.phone || "",
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+
+      return resolvedType;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
     }
   };
 
-  const handleRegister = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (password.length < 6) {
-      setFeedback('Şifre en az 6 karakter olmalıdır.');
-      return;
-    }
-    setBusy(true);
-    setFeedback('');
+  const handleGoogleSignIn = async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    setInfoMsg(null);
     try {
-      await registerWithEmail(name.trim(), email.trim(), password);
-      showToast('Kayıt oluşturuldu! E-posta doğrulama bağlantısı gönderildi.', 'success');
+      const targetType: AccountRoleType = isBusinessMode ? "facility_owner" : "player";
+      const result = await signInWithPopup(auth, googleProvider);
+      const finalType = await ensureUserProfile(
+        result.user.uid,
+        result.user.email,
+        result.user.displayName,
+        targetType
+      );
+      onSuccess?.(finalType);
       onClose();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('operation-not-allowed')) {
-        setFeedback(
-          'E-posta/Şifre kaydı Firebase Console > Authentication bölümünde kapalı görünüyor. Google ile giriş yapabilirsiniz.'
-        );
-      } else {
-        setFeedback('Kayıt hatası: ' + msg);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Google girişi başarısız oldu.";
+      setErrorMsg(message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setErrorMsg(null);
+    setInfoMsg(null);
+
+    const cleanEmail = email.trim();
+
+    try {
+      if (mode === "reset") {
+        await sendPasswordResetEmail(auth, cleanEmail);
+        setInfoMsg("Şifre sıfırlama bağlantısı e-posta adresinize gönderildi.");
+        return;
       }
+
+      if (mode === "login") {
+        const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+        const snap = await getDoc(doc(db, "users", cred.user.uid));
+        const data = snap.exists() ? snap.data() : null;
+        const resolvedType: AccountRoleType =
+          data?.accountType === "facility_owner" || data?.role === "facility_owner"
+            ? "facility_owner"
+            : "player";
+        onSuccess?.(resolvedType);
+        onClose();
+        return;
+      }
+
+      const targetType: AccountRoleType = isBusinessMode ? "facility_owner" : "player";
+      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+      const cleanName = fullName.trim() || (isBusinessMode ? "İşletme Sahibi" : "Oyuncu Üye");
+
+      if (cleanName) {
+        await updateProfile(cred.user, { displayName: cleanName });
+      }
+
+      const finalType = await ensureUserProfile(
+        cred.user.uid,
+        cred.user.email,
+        cleanName,
+        targetType
+      );
+
+      onSuccess?.(finalType);
+      onClose();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "İşlem sırasında hata oluştu.";
+      setErrorMsg(message);
     } finally {
-      setBusy(false);
+      setLoading(false);
     }
   };
-
-  const handleReset = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setFeedback('');
-    try {
-      await sendResetEmail(email.trim());
-      setFeedback('Şifre sıfırlama bağlantısı e-posta adresinize gönderildi.');
-    } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Şifre sıfırlama gönderilemedi.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const compressed = await compressImageFile(file, 300);
-      setEditPhoto(compressed);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Fotoğraf işlenemedi.', 'error');
-    }
-  };
-
-  const handleSaveProfile = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setFeedback('');
-    try {
-      await updateUserProfile(editName, editPhoto);
-      showToast('Profil güncellendi.', 'success');
-    } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Profil kaydedilemedi.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleLogout = async () => {
-    await logout();
-    showToast('Güvenli çıkış yapıldı.', 'info');
-    onClose();
-  };
-
-  const avatarSrc = safeImageUrl(editPhoto);
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm p-4 flex items-center justify-center overflow-y-auto">
-      <div className="glass-panel rounded-3xl p-6 w-full max-w-md max-h-[90vh] overflow-y-auto space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-lg font-extrabold text-white">
-            {user ? 'Profilim ve Hesap Ayarları' : 'Üye Girişi ve Kayıt'}
-          </h2>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+      <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#0d1520] p-6 text-slate-100 shadow-2xl">
+        <div className="mb-5 flex items-center justify-between">
+          <h2 className="text-lg font-bold tracking-tight">Üye Girişi ve Kayıt</h2>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Kapat"
-            className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center"
+            className="rounded-lg px-2.5 py-1 text-sm text-slate-400 hover:bg-slate-800 hover:text-white"
           >
-            <X className="w-4 h-4" />
+            ✕
           </button>
         </div>
 
-        {!user ? (
-          <>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleGoogle}
-              className="w-full py-3 px-4 rounded-xl bg-white hover:bg-slate-100 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 transition"
-            >
-              Google Hesabı ile Hızlı Giriş Yap
-            </button>
+        <button
+          type="button"
+          onClick={handleGoogleSignIn}
+          disabled={loading}
+          className="mb-4 flex w-full items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 transition hover:bg-slate-100 disabled:opacity-60"
+        >
+          <span>Google Hesabı ile Hızlı Giriş Yap</span>
+          {isBusinessMode && (
+            <span className="rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+              İşletme
+            </span>
+          )}
+        </button>
 
-            <div className="flex items-center gap-3 text-xs text-slate-400">
-              <div className="h-px flex-1 bg-white/10" />
-              <span>veya e-posta ile</span>
-              <div className="h-px flex-1 bg-white/10" />
-            </div>
+        <div className="mb-4 text-center text-xs text-slate-400">veya e-posta ile</div>
 
-            <div className="grid grid-cols-3 gap-1.5 bg-[#090D16] p-1 rounded-xl border border-white/10">
-              {(
-                [
-                  ['login', 'Giriş Yap'],
-                  ['register', 'Üye Ol'],
-                  ['reset', 'Şifre Sıfırla'],
-                ] as [AuthTab, string][]
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => {
-                    setTab(key);
-                    setFeedback('');
-                  }}
-                  className={`py-2 rounded-lg text-xs font-bold transition ${
-                    tab === key
-                      ? 'bg-emerald-500 text-slate-950'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+        <div className="mb-5 grid grid-cols-2 gap-1.5 rounded-xl bg-slate-900/90 p-1.5 sm:grid-cols-4">
+          <button
+            type="button"
+            onClick={() => {
+              setMode("login");
+              setErrorMsg(null);
+              setInfoMsg(null);
+            }}
+            className={`rounded-lg px-2 py-2 text-xs font-semibold transition ${
+              mode === "login"
+                ? "bg-emerald-500 text-slate-950"
+                : "text-slate-300 hover:bg-slate-800"
+            }`}
+          >
+            Giriş Yap
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMode("register");
+              setErrorMsg(null);
+              setInfoMsg(null);
+            }}
+            className={`rounded-lg px-2 py-2 text-xs font-semibold transition ${
+              mode === "register"
+                ? "bg-emerald-500 text-slate-950"
+                : "text-slate-300 hover:bg-slate-800"
+            }`}
+          >
+            Üye Ol
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMode("business");
+              setErrorMsg(null);
+              setInfoMsg(null);
+            }}
+            className={`rounded-lg px-2 py-2 text-xs font-semibold transition ${
+              mode === "business"
+                ? "bg-emerald-500 text-slate-950"
+                : "text-emerald-300 hover:bg-slate-800"
+            }`}
+          >
+            İşletme Üye Ol
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMode("reset");
+              setErrorMsg(null);
+              setInfoMsg(null);
+            }}
+            className={`rounded-lg px-2 py-2 text-xs font-semibold transition ${
+              mode === "reset"
+                ? "bg-emerald-500 text-slate-950"
+                : "text-slate-300 hover:bg-slate-800"
+            }`}
+          >
+            Şifre Sıfırla
+          </button>
+        </div>
 
-            {tab === 'login' && (
-              <form onSubmit={handleEmailLogin} className="space-y-3">
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="E-posta adresiniz"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#090D16] border border-white/15 text-sm text-white outline-none focus:border-emerald-400"
-                />
-                <input
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Şifreniz"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#090D16] border border-white/15 text-sm text-white outline-none focus:border-emerald-400"
-                />
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm transition"
-                >
-                  Giriş Yap
-                </button>
-              </form>
-            )}
+        <form onSubmit={handleSubmit} className="space-y-3">
+          {isRegisterMode && (
+            <>
+              <input
+                type="text"
+                required
+                placeholder={isBusinessMode ? "İşletme Yetkilisi Ad Soyad" : "Ad Soyad"}
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                className="w-full rounded-xl border border-slate-700/80 bg-slate-900/90 px-3.5 py-2.5 text-sm text-white placeholder-slate-400 focus:border-emerald-500 focus:outline-none"
+              />
 
-            {tab === 'register' && (
-              <form onSubmit={handleRegister} className="space-y-3">
-                <input
-                  type="text"
-                  required
-                  maxLength={40}
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Kullanıcı Adı / Ad Soyad"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#090D16] border border-white/15 text-sm text-white outline-none focus:border-emerald-400"
-                />
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="E-posta adresiniz"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#090D16] border border-white/15 text-sm text-white outline-none focus:border-emerald-400"
-                />
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Şifre (en az 6 karakter)"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#090D16] border border-white/15 text-sm text-white outline-none focus:border-emerald-400"
-                />
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm transition"
-                >
-                  Hesap Oluştur
-                </button>
-              </form>
-            )}
-
-            {tab === 'reset' && (
-              <form onSubmit={handleReset} className="space-y-3">
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="Kayıtlı e-posta adresiniz"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#090D16] border border-white/15 text-sm text-white outline-none focus:border-emerald-400"
-                />
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="w-full py-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-sm transition"
-                >
-                  Sıfırlama Bağlantısı Gönder
-                </button>
-              </form>
-            )}
-          </>
-        ) : (
-          <div className="space-y-4">
-            <div className="flex items-center gap-3.5 rounded-2xl bg-[#090D16]/80 border border-white/10 p-4">
-              <div className="w-14 h-14 rounded-2xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center font-extrabold text-lg overflow-hidden shrink-0">
-                {avatarSrc ? (
-                  <img
-                    src={avatarSrc}
-                    alt={profile?.name || 'Profil'}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  initialsOf(profile?.name)
-                )}
-              </div>
-              <div className="min-w-0">
-                <div className="text-sm font-extrabold text-white truncate">{profile?.name}</div>
-                <div className="text-xs text-slate-400 truncate">{profile?.email}</div>
-                <div className="text-[11px] text-emerald-300 mt-1">
-                  Rol: {isAdmin ? 'Admin' : 'Normal Kullanıcı'} · Kayıt:{' '}
-                  {formatFirestoreTimestamp(profile?.createdAt) || 'Yeni'}
-                </div>
-              </div>
-            </div>
-
-            <form onSubmit={handleSaveProfile} className="space-y-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-300 mb-1">
-                  Kullanıcı Adı
-                </label>
-                <input
-                  type="text"
-                  required
-                  maxLength={40}
-                  value={editName}
-                  onChange={(e) => setEditName(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#090D16] border border-white/15 text-sm text-white"
-                />
-              </div>
-              <div className="flex gap-2">
-                <label className="flex-1 cursor-pointer px-3 py-2.5 rounded-xl bg-slate-900 border border-white/15 text-xs font-bold text-emerald-300 text-center hover:bg-emerald-500/15 transition">
-                  Profil Fotoğrafı Seç (Opsiyonel)
+              {isBusinessMode && (
+                <>
                   <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={handlePhotoUpload}
+                    type="text"
+                    required
+                    placeholder="Tesis / Halısaha Adı"
+                    value={facilityName}
+                    onChange={(e) => setFacilityName(e.target.value)}
+                    className="w-full rounded-xl border border-slate-700/80 bg-slate-900/90 px-3.5 py-2.5 text-sm text-white placeholder-slate-400 focus:border-emerald-500 focus:outline-none"
                   />
-                </label>
-                {editPhoto && (
-                  <button
-                    type="button"
-                    onClick={() => setEditPhoto('')}
-                    className="px-3 py-2.5 rounded-xl bg-slate-800 text-xs font-bold text-slate-300"
-                  >
-                    Kaldır
-                  </button>
-                )}
-              </div>
-              <div className="grid grid-cols-2 gap-2 pt-1">
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold transition"
-                >
-                  Profili Güncelle
-                </button>
-                <button
-                  type="button"
-                  onClick={handleLogout}
-                  className="py-2.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-xs font-bold transition"
-                >
-                  Güvenli Çıkış
-                </button>
-              </div>
-            </form>
-          </div>
-        )}
+                  <input
+                    type="text"
+                    required
+                    placeholder="İl / İlçe (örn. İstanbul / Çatalca)"
+                    value={cityDistrict}
+                    onChange={(e) => setCityDistrict(e.target.value)}
+                    className="w-full rounded-xl border border-slate-700/80 bg-slate-900/90 px-3.5 py-2.5 text-sm text-white placeholder-slate-400 focus:border-emerald-500 focus:outline-none"
+                  />
+                  <input
+                    type="tel"
+                    placeholder="İletişim Telefonu (opsiyonel)"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    className="w-full rounded-xl border border-slate-700/80 bg-slate-900/90 px-3.5 py-2.5 text-sm text-white placeholder-slate-400 focus:border-emerald-500 focus:outline-none"
+                  />
+                </>
+              )}
+            </>
+          )}
 
-        {feedback && <p className="text-xs text-amber-300">{feedback}</p>}
+          <input
+            type="email"
+            required
+            placeholder="E-posta adresi"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            className="w-full rounded-xl border border-slate-700/80 bg-slate-900/90 px-3.5 py-2.5 text-sm text-white placeholder-slate-400 focus:border-emerald-500 focus:outline-none"
+          />
+
+          {mode !== "reset" && (
+            <input
+              type="password"
+              required
+              minLength={6}
+              placeholder="Şifre (en az 6 karakter)"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="w-full rounded-xl border border-slate-700/80 bg-slate-900/90 px-3.5 py-2.5 text-sm text-white placeholder-slate-400 focus:border-emerald-500 focus:outline-none"
+            />
+          )}
+
+          {errorMsg && (
+            <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300">
+              {errorMsg}
+            </div>
+          )}
+
+          {infoMsg && (
+            <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-300">
+              {infoMsg}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={loading}
+            className="mt-2 w-full rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-bold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
+          >
+            {loading
+              ? "İşleniyor..."
+              : mode === "login"
+              ? "Giriş Yap"
+              : mode === "register"
+              ? "Üye Ol"
+              : mode === "business"
+              ? "İşletme Hesabı Oluştur"
+              : "Şifre Sıfırlama Bağlantısı Gönder"}
+          </button>
+        </form>
       </div>
     </div>
   );
-}
+};
+
+export default AuthModal;
