@@ -523,6 +523,3 @@ export function CreateRoomModal({
     </div>
   );
 }
-```[cite: 2]
-
-Randevu ekranından maç odası oluşturma butonuna bastığında alanlar otomatik geliyor mu, yoksa `HalisahaRandevuView` içinde gönderdiğimiz `prefill` objesinin alan adlarında farklı bir isimlendirme mi var?
