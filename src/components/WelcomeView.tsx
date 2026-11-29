@@ -1,12 +1,14 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
+  BellRing,
   Globe,
   Home,
   IdCard,
   Info,
   Phone,
   ShieldPlus,
+  Sparkles,
   UserCheck,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
@@ -39,6 +41,26 @@ export function WelcomeView({
     if (!extracted) return;
     onOpenRoom(extracted);
   };
+
+  const upcomingRoom = useMemo(() => {
+    const now = Date.now();
+    const future = rooms
+      .filter((r) => typeof r.matchAt === 'number' && r.matchAt > now)
+      .sort((a, b) => (a.matchAt || 0) - (b.matchAt || 0));
+    return future[0] || null;
+  }, [rooms]);
+
+  const upcomingLabel = useMemo(() => {
+    if (!upcomingRoom?.matchAt) return null;
+    const diffMs = upcomingRoom.matchAt - Date.now();
+    const hours = Math.max(0, Math.floor(diffMs / 3600000));
+    const mins = Math.max(1, Math.floor((diffMs % 3600000) / 60000));
+    if (hours > 24) {
+      const days = Math.floor(hours / 24);
+      return `${days} gün sonra`;
+    }
+    return hours > 0 ? `${hours} saat ${mins} dk içinde` : `${mins} dk içinde`;
+  }, [upcomingRoom]);
 
   const menuItems = [
     {
@@ -133,7 +155,7 @@ export function WelcomeView({
           </nav>
         </div>
 
-        {/* Right Side: Live Overview & Quick Room Join */}
+        {/* Right Side: Live Overview, Smart Reminder & Quick Room Join */}
         <div className="lg:col-span-6 xl:col-span-7 space-y-5">
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <div className="glass-welcome rounded-2xl p-4 sm:p-5">
@@ -155,6 +177,32 @@ export function WelcomeView({
               </div>
             </div>
           </div>
+
+          {/* Akıllı Yaklaşan Maç Hatırlatıcısı */}
+          {upcomingRoom && (
+            <div className="glass-welcome rounded-2xl p-4 border border-amber-400/30 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="w-9 h-9 rounded-xl bg-amber-400/15 border border-amber-400/35 text-amber-300 flex items-center justify-center shrink-0">
+                  <BellRing className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-[11px] font-extrabold text-amber-300">
+                    YAKLAŞAN MAÇ HATIRLATICI · {upcomingLabel}
+                  </div>
+                  <div className="text-xs font-bold text-white truncate">
+                    {upcomingRoom.title} — {upcomingRoom.pitchName} ({upcomingRoom.startTime})
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpenRoom(upcomingRoom.id)}
+                className="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold transition shrink-0"
+              >
+                Odaya Gir
+              </button>
+            </div>
+          )}
 
           <div className="glass-welcome rounded-3xl p-5 sm:p-7 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -216,9 +264,31 @@ export function WelcomeView({
                 ))}
               </div>
             ) : (
-              <div className="rounded-2xl border border-white/10 bg-[#090D16]/60 p-4 text-xs text-slate-400">
-                Henüz açık maç odası yok. Soldaki <strong className="text-white">Kadro Oluştur</strong>{' '}
-                menüsünden ilk maçı hemen başlatabilirsiniz.
+              <div className="rounded-2xl border border-emerald-400/25 bg-[#090D16]/75 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-300">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    30 Saniyede İlk Maç Rehberi
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onOpenCreateRoom}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold"
+                  >
+                    İlk Maçını Kur
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] text-slate-300">
+                  <div className="rounded-xl bg-white/5 px-3 py-2">
+                    <strong className="text-white">1. Oda Aç:</strong> Saha, saat ve 7v7 taktik seç.
+                  </div>
+                  <div className="rounded-xl bg-white/5 px-3 py-2">
+                    <strong className="text-white">2. Davet At:</strong> WhatsApp kartını gruba gönder.
+                  </div>
+                  <div className="rounded-xl bg-white/5 px-3 py-2">
+                    <strong className="text-white">3. Kadroyu Diz:</strong> Ödemeyi ve mevkileri yönet.
+                  </div>
+                </div>
               </div>
             )}
           </div>
