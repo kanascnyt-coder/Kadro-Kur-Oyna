@@ -15,6 +15,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db } from './src/firebase';
+import SuperAdminView from './SuperAdminView';
 
 export interface RoomPrefillPayload {
   title: string;
@@ -382,6 +383,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
 
   const [accountType, setAccountType] = useState<'player' | 'facility_owner'>('player');
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
+  const [superAdminPanelOpen, setSuperAdminPanelOpen] = useState(false);
   const [paidBillingActive, setPaidBillingActive] = useState(false);
   const [defaultMonthlyFee, setDefaultMonthlyFee] = useState(1500);
   const [defaultTrialDays, setDefaultTrialDays] = useState(14);
@@ -572,6 +574,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     if (!currentUser?.uid) {
       setAccountType('player');
       setIsSuperAdmin(false);
+      setSuperAdminPanelOpen(false);
       setAutoRedirectedOwner(false);
       return;
     }
@@ -584,6 +587,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
             accountType?: string;
             role?: string;
             isAdmin?: boolean;
+            staffRole?: string;
             displayName?: string;
             facilityName?: string;
             businessName?: string;
@@ -600,7 +604,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
             data.role === 'facility_owner' ||
             Boolean(data.facilityName || data.businessName);
           setAccountType(isOwner ? 'facility_owner' : 'player');
-          setIsSuperAdmin(Boolean(data.isAdmin || data.role === 'admin'));
+          setIsSuperAdmin(Boolean(data.isAdmin || data.role === 'admin' || data.staffRole));
 
           setBusinessProfile({
             ownerName: data.displayName || currentUser.displayName || '',
@@ -1023,7 +1027,6 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
       }
     }
 
-    // Aktif kampanya varsa uygula
     const matchingCampaign = campaignRecords.find(
       (c) =>
         c.active !== false &&
@@ -1171,7 +1174,6 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     };
   }, [ownerBookings, myFacilities, ownerDateBlockedSlots]);
 
-  // Müşteri listesi (Rezervasyonlardan + Kayıtlı Müşteri Notlarından)
   const aggregatedCustomers = useMemo(() => {
     const map = new Map<
       string,
@@ -1246,7 +1248,6 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
       .sort((a, b) => b.totalSpent - a.totalSpent);
   }, [customerRecords, ownerBookings, customerSearch]);
 
-  // Finans özeti
   const financeSummary = useMemo(() => {
     const validBookings = ownerBookings.filter(
       (b) => b.status !== 'cancelled' && b.status !== 'rejected'
@@ -1284,7 +1285,6 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     };
   }, [ownerBookings, expenseRecords]);
 
-  // Rapor verileri
   const reportRows = useMemo(() => {
     const today = getTodayIsoDate();
     const weekStart = addDaysToIsoDate(today, -6);
@@ -2673,6 +2673,14 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     });
   };
 
+  if (superAdminPanelOpen && isSuperAdmin) {
+    return (
+      <SuperAdminView
+        onExitToApp={() => setSuperAdminPanelOpen(false)}
+      />
+    );
+  }
+
   const hasOwnerAccess = accountType === 'facility_owner' || isSuperAdmin;
   const pendingOwnerCount = ownerBookings.filter((b) => b.status === 'pending').length;
   const unreadNotifCount = ownerNotifications.filter((n) => !n.read).length;
@@ -2754,6 +2762,16 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
               }`}
             >
               İşletme Yönetim Paneli ({pendingOwnerCount} Bekleyen)
+            </button>
+          )}
+
+          {isSuperAdmin && (
+            <button
+              type="button"
+              onClick={() => setSuperAdminPanelOpen(true)}
+              className="rounded-xl border border-amber-400/40 bg-amber-500/15 px-4 py-2 text-xs font-bold text-amber-300 transition hover:bg-amber-500/25"
+            >
+              Super Admin Paneli
             </button>
           )}
         </div>
