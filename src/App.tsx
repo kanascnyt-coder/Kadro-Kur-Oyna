@@ -78,7 +78,10 @@ function KadroKurShell() {
       (snap) => {
         setRooms(snap.docs.map((d) => ({ ...(d.data() as MatchRoom), id: d.id })));
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'rooms')
+      (err) => {
+        console.warn('rooms listener:', err);
+        setRooms([]);
+      }
     );
 
     const unsubTours = onSnapshot(
@@ -91,7 +94,10 @@ function KadroKurShell() {
           }))
         );
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'tournaments')
+      (err) => {
+        console.warn('tournaments listener:', err);
+        setTournaments([]);
+      }
     );
 
     const unsubSponsors = onSnapshot(
@@ -104,7 +110,10 @@ function KadroKurShell() {
           }))
         );
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'sponsors')
+      (err) => {
+        console.warn('sponsors listener:', err);
+        setSponsors([]);
+      }
     );
 
     const unsubFacilities = onSnapshot(
@@ -117,7 +126,10 @@ function KadroKurShell() {
           }))
         );
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'facilities')
+      (err) => {
+        console.warn('facilities listener:', err);
+        setFacilities([]);
+      }
     );
 
     const unsubHistory = onSnapshot(
@@ -130,7 +142,10 @@ function KadroKurShell() {
           }))
         );
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'matchHistory')
+      (err) => {
+        console.warn('matchHistory listener:', err);
+        setMatchHistory([]);
+      }
     );
 
     const unsubAnnouncement = onSnapshot(
@@ -176,7 +191,9 @@ function KadroKurShell() {
           showToast('Genel sohbette yeni mesaj var.', 'info');
         }
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'generalChat')
+      (err) => {
+        console.warn('generalChat listener:', err);
+      }
     );
 
     const notifQ = query(
@@ -194,7 +211,9 @@ function KadroKurShell() {
           }))
         );
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
+      (err) => {
+        console.warn('notifications listener:', err);
+      }
     );
 
     return () => {
@@ -390,7 +409,18 @@ function KadroKurShell() {
         KadroKur · Halı Saha Organizasyon, 3D Taktik ve Turnuva Platformu
       </footer>
 
-      <AuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
+      <AuthModal
+        isOpen={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        onSuccess={(accountType) => {
+          if (accountType === 'facility_owner') {
+            setCurrentView('booking');
+            showToast('İşletme hesabınız hazır; tesis ve abonelik ekranına yönlendirildiniz.', 'success');
+          } else {
+            showToast('Giriş başarılı.', 'success');
+          }
+        }}
+      />
 
       <CreateRoomModal
         open={createRoomOpen}
