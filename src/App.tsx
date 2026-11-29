@@ -415,7 +415,10 @@ function KadroKurShell() {
         onSuccess={(accountType) => {
           if (accountType === 'facility_owner') {
             setCurrentView('booking');
-            showToast('İşletme hesabınız hazır; tesis ve abonelik ekranına yönlendirildiniz.', 'success');
+            showToast(
+              'İşletme hesabınız hazır; tesis ve abonelik ekranına yönlendirildiniz.',
+              'success'
+            );
           } else {
             showToast('Giriş başarılı.', 'success');
           }
@@ -424,6 +427,7 @@ function KadroKurShell() {
 
       <CreateRoomModal
         open={createRoomOpen}
+        prefill={bookingPrefill}
         onClose={() => {
           setCreateRoomOpen(false);
           setBookingPrefill(null);
