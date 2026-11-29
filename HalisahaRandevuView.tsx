@@ -634,7 +634,7 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div>
                           <div className="flex items-center gap-2">
-                            <h3 className="text-base font-bold text-white">{fac.name}</h3>
+                            <h3 className="text-lg font-bold text-white">{selectedFacility.name}</h3>
                             <span className="rounded-md bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
                               {fac.pitchFormat || '7v7'}
                             </span>
