@@ -576,17 +576,49 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
     nextStatus: 'approved' | 'rejected' | 'cancelled'
   ) => {
     try {
+      const targetBooking =
+        ownerBookings.find((b) => b.id === bookingId) ||
+        myBookings.find((b) => b.id === bookingId);
+
       await updateDoc(doc(db, 'bookings', bookingId), {
         status: nextStatus,
         updatedAt: serverTimestamp(),
       });
+
+      if (
+        targetBooking?.userUid &&
+        (nextStatus === 'approved' || nextStatus === 'rejected')
+      ) {
+        const notifTitle =
+          nextStatus === 'approved'
+            ? 'Halı Saha Randevunuz Onaylandı'
+            : 'Halı Saha Randevu Talebi Reddedildi';
+        const notifBody =
+          nextStatus === 'approved'
+            ? `${targetBooking.facilityName} için ${targetBooking.date} · ${targetBooking.timeSlot} randevunuz işletme tarafından onaylandı.`
+            : `${targetBooking.facilityName} için ${targetBooking.date} · ${targetBooking.timeSlot} randevu talebiniz reddedildi.`;
+
+        await addDoc(collection(db, 'notifications'), {
+          recipientUid: targetBooking.userUid,
+          type: 'booking_status',
+          title: notifTitle,
+          body: notifBody,
+          bookingId,
+          facilityId: targetBooking.facilityId,
+          facilityName: targetBooking.facilityName,
+          status: nextStatus,
+          read: false,
+          createdAt: serverTimestamp(),
+        });
+      }
+
       setFeedbackMsg({
         type: 'ok',
         text:
           nextStatus === 'approved'
-            ? 'Randevu onaylandı.'
+            ? 'Randevu onaylandı ve oyuncuya bildirim gönderildi.'
             : nextStatus === 'rejected'
-            ? 'Randevu reddedildi.'
+            ? 'Randevu reddedildi ve oyuncuya bildirim gönderildi.'
             : 'Randevu iptal edildi.',
       });
     } catch (err) {
@@ -893,7 +925,9 @@ export const HalisahaRandevuView: React.FC<HalisahaRandevuViewProps> = ({
 
                   <div>
                     <label className="mb-1.5 block text-xs text-slate-400">
-                      Saat Seçimi (Seçili: <strong className="text-emerald-300">{selectedSlot}</strong> · Yeşil: Müsait · Kırmızı: Dolu)
+                      Saat Seçimi (Seçili:{' '}
+                      <strong className="text-emerald-300">{selectedSlot}</strong> · Yeşil: Müsait
+                      · Kırmızı: Dolu)
                     </label>
                     <div className="grid grid-cols-4 gap-1.5">
                       {generatedTimeSlots.map((slot) => {
